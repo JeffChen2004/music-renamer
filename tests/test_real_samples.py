@@ -1,0 +1,139 @@
+"""Optional integration tests for ignored, real Downloader output samples."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from pathlib import Path
+
+import pytest
+from mutagen.flac import Picture
+from mutagen.mp4 import MP4, MP4Cover
+from mutagen.oggopus import OggOpus
+
+from music_renamer_core import (
+    MutagenMetadataReader,
+    RenamePlanner,
+    RenameStatus,
+    TrackMetadata,
+)
+
+
+SAMPLE_DIRECTORY = Path(__file__).parents[1] / "test_samples"
+TITLE = "Nocturne No. 2 in E flat Major, Op. 9,2"
+COMMON_VALUES = {
+    "title": TITLE,
+    "artist": "Frédéric Chopin",
+    "album": "Chopin",
+    "date": "20090817",
+    "youtube_id": "bVeOdm-29pU",
+    "source_url": "https://www.youtube.com/watch?v=bVeOdm-29pU",
+    "source_client": "web_music",
+    "download_date": "2026-09-19",
+}
+SAMPLES = {
+    "774": {
+        "suffix": ".opus",
+        "sha256": "8950670D0429EE89C7558EF1CBD35A7C77B8A295351A288AE9D8AF18FF7E65B9",
+        "source_codec": "opus",
+        "source_abr": "269.233",
+        "source_quality": "Premium Opus",
+    },
+    "141": {
+        "suffix": ".m4a",
+        "sha256": "A9A3C09D40AA7E81C20867B34C807BC4EF5AA79904B043BD38BE08D23E263810",
+        "source_codec": "aac",
+        "source_abr": "257.556",
+        "source_quality": "Premium AAC",
+    },
+}
+
+
+def _sample_path(format_id: str) -> Path:
+    details = SAMPLES[format_id]
+    short_name = SAMPLE_DIRECTORY / f"format-{format_id}{details['suffix']}"
+    candidates = [short_name] if short_name.is_file() else list(
+        SAMPLE_DIRECTORY.glob(f"*format-{format_id}*{details['suffix']}")
+    )
+    if len(candidates) != 1:
+        pytest.skip(f"Real format-{format_id} sample is not available")
+    return candidates[0]
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest().upper()
+
+
+def _expected_metadata(format_id: str) -> TrackMetadata:
+    details = SAMPLES[format_id]
+    return TrackMetadata(
+        **COMMON_VALUES,
+        source_format_id=format_id,
+        source_codec=details["source_codec"],
+        source_abr=details["source_abr"],
+        source_quality=details["source_quality"],
+    )
+
+
+@pytest.mark.parametrize("format_id", ["774", "141"])
+def test_real_downloader_sample_normalization_and_dry_run(format_id: str) -> None:
+    path = _sample_path(format_id)
+    expected_hash = SAMPLES[format_id]["sha256"]
+    assert _sha256(path) == expected_hash
+
+    metadata = MutagenMetadataReader().read(path)
+    assert metadata == _expected_metadata(format_id)
+
+    item = RenamePlanner().plan([path]).items[0]
+    assert item.status is RenameStatus.READY
+    assert item.destination_path == path.with_name(
+        f"Frédéric Chopin - {TITLE}{path.suffix}"
+    )
+    assert path.exists()
+    assert not item.destination_path.exists()
+    assert _sha256(path) == expected_hash
+
+
+def test_real_samples_normalize_common_fields_identically() -> None:
+    reader = MutagenMetadataReader()
+    opus = reader.read(_sample_path("774")).template_values()
+    m4a = reader.read(_sample_path("141")).template_values()
+    differing_fields = {
+        "source_format_id",
+        "source_codec",
+        "source_abr",
+        "source_quality",
+    }
+
+    assert {
+        key: value for key, value in opus.items() if key not in differing_fields
+    } == {key: value for key, value in m4a.items() if key not in differing_fields}
+
+
+def test_real_samples_have_expected_physical_tags_and_jpeg_covers() -> None:
+    opus = OggOpus(_sample_path("774"))
+    m4a = MP4(_sample_path("141"))
+
+    assert opus.tags["TITLE"] == [TITLE]
+    assert opus.tags["ARTIST"] == ["Frédéric Chopin"]
+    assert opus.tags["ALBUM"] == ["Chopin"]
+    assert opus.tags["DATE"] == ["20090817"]
+    assert opus.tags["YOUTUBE_ID"] == ["bVeOdm-29pU"]
+    assert opus.tags["SOURCE_FORMAT_ID"] == ["774"]
+
+    assert m4a.tags["©nam"] == [TITLE]
+    assert m4a.tags["©ART"] == ["Frédéric Chopin"]
+    assert m4a.tags["©alb"] == ["Chopin"]
+    assert m4a.tags["©day"] == ["20090817"]
+    assert bytes(m4a.tags["----:com.apple.iTunes:YOUTUBE_ID"][0]) == b"bVeOdm-29pU"
+    assert bytes(m4a.tags["----:com.apple.iTunes:SOURCE_FORMAT_ID"][0]) == b"141"
+
+    opus_picture = Picture(
+        base64.b64decode(opus.tags["METADATA_BLOCK_PICTURE"][0])
+    )
+    assert opus_picture.mime == "image/jpeg"
+    assert m4a.tags["covr"][0].imageformat == MP4Cover.FORMAT_JPEG
