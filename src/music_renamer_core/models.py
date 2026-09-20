@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from uuid import UUID, uuid4
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,13 +44,49 @@ class RenameStatus(str, Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class FileIdentitySnapshot:
+    """Portable subset of a regular file's identity and change indicators."""
+
+    device_id: int | None
+    file_id: int | None
+    size: int
+    mtime_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class ValidationIssue:
+    """A structured planner or preflight diagnostic."""
+
+    code: str
+    message: str
+    path: Path | None = None
+    item_id: UUID | None = None
+
+
+class DependencyKind(str, Enum):
+    INDEPENDENT = "independent"
+    CHAIN = "chain"
+    CYCLE = "cycle"
+    CASE_ONLY = "case_only"
+
+
+@dataclass(frozen=True, slots=True)
+class RenameDependency:
+    kind: DependencyKind
+    item_ids: tuple[UUID, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class RenamePlanItem:
     source_path: Path
     destination_path: Path | None
     metadata: TrackMetadata | None
     status: RenameStatus
+    item_id: UUID = field(default_factory=uuid4)
+    source_identity: FileIdentitySnapshot | None = None
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
+    issues: tuple[ValidationIssue, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,8 +94,21 @@ class RenamePlan:
     """A dry-run result. It deliberately has no execute/apply method."""
 
     items: tuple[RenamePlanItem, ...]
+    plan_id: UUID = field(default_factory=uuid4)
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    dependencies: tuple[RenameDependency, ...] = ()
 
     @property
     def is_safe(self) -> bool:
         return all(item.status is not RenameStatus.ERROR for item in self.items)
 
+
+@dataclass(frozen=True, slots=True)
+class PreflightResult:
+    plan_id: UUID
+    checked_at: datetime
+    issues: tuple[ValidationIssue, ...] = ()
+
+    @property
+    def is_valid(self) -> bool:
+        return not self.issues

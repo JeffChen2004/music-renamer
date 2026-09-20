@@ -27,6 +27,8 @@ def test_planner_preserves_extension_and_is_dry_run(tmp_path: Path) -> None:
 def test_duplicate_destination_marks_every_item_as_error(tmp_path: Path) -> None:
     first = tmp_path / "one.opus"
     second = tmp_path / "two.opus"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
     metadata = TrackMetadata(title="Song", artist="Artist")
     reader = FakeReader({first.name: metadata, second.name: metadata})
 
@@ -42,6 +44,7 @@ def test_duplicate_destination_marks_every_item_as_error(tmp_path: Path) -> None
 def test_existing_destination(tmp_path: Path) -> None:
     source = tmp_path / "source.m4a"
     destination = tmp_path / "Artist - Song.m4a"
+    source.write_bytes(b"source")
     destination.write_bytes(b"existing")
     reader = FakeReader({source.name: TrackMetadata(title="Song", artist="Artist")})
 
@@ -64,6 +67,7 @@ def test_unchanged_filename(tmp_path: Path) -> None:
 
 def test_missing_required_metadata_is_an_error(tmp_path: Path) -> None:
     source = tmp_path / "source.opus"
+    source.write_bytes(b"source")
     reader = FakeReader({source.name: TrackMetadata(title="Song")})
 
     item = RenamePlanner(reader=reader).plan([source]).items[0]
@@ -75,6 +79,7 @@ def test_missing_required_metadata_is_an_error(tmp_path: Path) -> None:
 
 def test_sanitization_produces_warning(tmp_path: Path) -> None:
     source = tmp_path / "source.opus"
+    source.write_bytes(b"source")
     reader = FakeReader(
         {source.name: TrackMetadata(title="Song?", artist="Artist/Name")}
     )

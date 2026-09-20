@@ -1,8 +1,8 @@
 # Music Renamer Core
 
-Music Renamer Core v0.1 reads embedded metadata from Opus and M4A files and
-builds safe, non-destructive rename plans. It does not rename files or edit
-their metadata.
+Music Renamer Core v0.2a reads embedded metadata from Opus and M4A files and
+builds identity-aware, non-destructive rename plans. It does not rename files
+or edit their metadata.
 
 The compatibility contract is documented in
 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md).
@@ -51,3 +51,24 @@ The development inspector uses the same `MutagenMetadataReader` as the core:
 It prints every `TrackMetadata` field and displays absent values as `None`.
 The ignored `test_samples/` directory can also be used for the optional
 real-world integration tests.
+
+## Identity-aware planning and preflight
+
+Each plan contains absolute source/destination paths, UTC creation time, stable
+plan/item IDs, and a source identity snapshot based on device ID, file ID,
+size, and nanosecond modification time. Planning also classifies independent,
+chain, cycle, and case-only rename dependencies.
+
+Use the read-only preflight immediately before a future execution step:
+
+```python
+from music_renamer_core import preflight
+
+result = preflight(plan)
+if not result.is_valid:
+    for issue in result.issues:
+        print(issue.code, issue.path, issue.message)
+```
+
+Preflight never changes the filesystem. Rename execution, rollback, and undo
+are intentionally outside the v0.2a scope.
