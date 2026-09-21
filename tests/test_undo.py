@@ -159,7 +159,7 @@ def test_changed_destination_is_rejected_without_mutation(
     if change == "missing":
         destination.unlink()
     elif change == "modified":
-        destination.write_bytes(b"externally modified")
+        destination.write_bytes(b"externally modified content")
     else:
         destination.unlink()
         destination.write_bytes(b"content:source.opus")
