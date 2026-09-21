@@ -1,8 +1,9 @@
 # Music Renamer Core
 
-Music Renamer Core v0.2a reads embedded metadata from Opus and M4A files and
-builds identity-aware, non-destructive rename plans. It does not rename files
-or edit their metadata.
+Music Renamer Core v0.2b reads embedded metadata from Opus and M4A files,
+builds identity-aware rename plans, and can execute an explicitly approved
+plan with a two-phase rename and best-effort rollback. It never edits embedded
+metadata or audio contents.
 
 The compatibility contract is documented in
 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md).
@@ -70,5 +71,32 @@ if not result.is_valid:
         print(issue.code, issue.path, issue.message)
 ```
 
-Preflight never changes the filesystem. Rename execution, rollback, and undo
-are intentionally outside the v0.2a scope.
+Preflight never changes the filesystem.
+
+## Two-phase execution
+
+`RenameExecutor` always reruns formal preflight, stages every actionable source
+to a unique same-directory transaction temp, and only then moves those temps
+to their planned destinations:
+
+```python
+from music_renamer_core import RenameExecutor, TransactionOutcome
+
+result = RenameExecutor().execute(plan, allow_warnings=False)
+if result.outcome is not TransactionOutcome.SUCCEEDED:
+    for operation in result.operations:
+        print(operation.forward_error, operation.rollback_error)
+```
+
+Warnings require explicit acknowledgement with `allow_warnings=True`.
+Unchanged items are no-ops. Any invalid preflight rejects the whole batch with
+zero mutations.
+
+The executor uses Windows `os.rename` behavior, which rejects an existing
+destination, and never uses overwrite semantics. Filesystem state can still
+change concurrently, so no-replace errors are recorded and trigger
+best-effort compensation. A multi-file batch is transaction-like, not an
+atomic, ACID, guaranteed-rollback, or crash-safe filesystem transaction.
+
+User-triggered Undo and persistent transaction history are intentionally not
+part of v0.2b.

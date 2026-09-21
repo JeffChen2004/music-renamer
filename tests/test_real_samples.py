@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import shutil
 from pathlib import Path
 
 import pytest
@@ -13,9 +14,11 @@ from mutagen.oggopus import OggOpus
 
 from music_renamer_core import (
     MutagenMetadataReader,
+    RenameExecutor,
     RenamePlanner,
     RenameStatus,
     TrackMetadata,
+    TransactionOutcome,
 )
 
 
@@ -137,3 +140,35 @@ def test_real_samples_have_expected_physical_tags_and_jpeg_covers() -> None:
     )
     assert opus_picture.mime == "image/jpeg"
     assert m4a.tags["covr"][0].imageformat == MP4Cover.FORMAT_JPEG
+
+
+@pytest.mark.parametrize("format_id", ["774", "141"])
+def test_real_sample_copy_can_be_renamed_without_content_change(
+    format_id: str, tmp_path: Path
+) -> None:
+    original = _sample_path(format_id)
+    copied = tmp_path / f"source{SAMPLES[format_id]['suffix']}"
+    shutil.copy2(original, copied)
+    original_hash = _sha256(original)
+    expected_metadata = _expected_metadata(format_id)
+
+    plan = RenamePlanner().plan([copied])
+    destination = plan.items[0].destination_path
+    assert destination is not None
+    result = RenameExecutor().execute(plan)
+
+    assert result.outcome is TransactionOutcome.SUCCEEDED
+    assert not copied.exists()
+    assert destination.exists()
+    assert _sha256(destination) == original_hash == SAMPLES[format_id]["sha256"]
+    assert _sha256(original) == original_hash
+    assert MutagenMetadataReader().read(destination) == expected_metadata
+    if format_id == "774":
+        renamed = OggOpus(destination)
+        picture = Picture(
+            base64.b64decode(renamed.tags["METADATA_BLOCK_PICTURE"][0])
+        )
+        assert picture.mime == "image/jpeg"
+    else:
+        renamed = MP4(destination)
+        assert renamed.tags["covr"][0].imageformat == MP4Cover.FORMAT_JPEG

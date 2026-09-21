@@ -112,3 +112,69 @@ class PreflightResult:
     @property
     def is_valid(self) -> bool:
         return not self.issues
+
+
+class TransactionOutcome(str, Enum):
+    NO_OP = "no_op"
+    PREFLIGHT_REJECTED = "preflight_rejected"
+    SUCCEEDED = "succeeded"
+    FAILED_ROLLED_BACK = "failed_rolled_back"
+    FAILED_ROLLBACK_INCOMPLETE = "failed_rollback_incomplete"
+
+
+class ForwardState(str, Enum):
+    NOT_APPLICABLE = "not_applicable"
+    NOT_STARTED = "not_started"
+    STAGED = "staged"
+    COMMITTED = "committed"
+    FAILED = "failed"
+
+
+class RollbackState(str, Enum):
+    NOT_NEEDED = "not_needed"
+    NOT_ATTEMPTED = "not_attempted"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class FinalLocation(str, Enum):
+    SOURCE = "source"
+    TEMPORARY = "temporary"
+    DESTINATION = "destination"
+    MISSING = "missing"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class OperationError:
+    code: str
+    message: str
+    exception_type: str | None = None
+    errno: int | None = None
+    winerror: int | None = None
+    path: Path | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RenameOperationResult:
+    item_id: UUID
+    source_path: Path
+    temporary_path: Path | None
+    destination_path: Path | None
+    forward_state: ForwardState
+    forward_error: OperationError | None
+    rollback_state: RollbackState
+    rollback_error: OperationError | None
+    final_location: FinalLocation
+    final_path: Path | None
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionResult:
+    transaction_id: UUID
+    plan_id: UUID
+    started_at: datetime
+    finished_at: datetime
+    outcome: TransactionOutcome
+    operations: tuple[RenameOperationResult, ...]
+    preflight_issues: tuple[ValidationIssue, ...] = ()
