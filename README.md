@@ -1,6 +1,6 @@
 # Music Renamer Core
 
-Music Renamer Core v0.2c reads embedded metadata from Opus and M4A files,
+Music Renamer Core v0.2.0 reads embedded metadata from Opus and M4A files,
 builds identity-aware rename plans, and can execute an explicitly approved
 plan with a two-phase rename, best-effort rollback, and same-session Undo. It
 never edits embedded metadata or audio contents.
@@ -8,6 +8,50 @@ never edits embedded metadata or audio contents.
 The compatibility contract is documented in
 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md).
 The core does not import or otherwise depend on the Downloader project.
+
+## Current capabilities
+
+- Reads embedded metadata from `.opus` and `.m4a` files through Mutagen and
+  normalizes both containers to the same `TrackMetadata` model.
+- Produces metadata-aware, absolute-path `RenamePlan` values with Windows-safe
+  filename sanitization, collision detection, and source identity snapshots.
+- Provides read-only preflight validation immediately before mutation.
+- Handles independent, chain, swap, cycle, and case-only rename batches with a
+  same-directory two-phase filesystem rename.
+- Uses no-overwrite rename operations and reports best-effort rollback results
+  when execution fails.
+- Supports identity-checked, same-session Undo with best-effort compensation.
+- Is integration-tested against real Downloader-generated Opus and M4A files,
+  including normalized metadata, embedded JPEG covers, and content hashes.
+
+## Current limitations
+
+- Filesystem mutation is Windows-only and limited to same-directory,
+  same-filesystem operations.
+- There is no overwrite mode, symlink support, or Windows reparse-point support.
+- Undo history and transaction records are not persisted. There is no journal,
+  process-restart Undo, or crash recovery.
+- Runtime identity uses device/file IDs when available plus size and nanosecond
+  modification time; SHA-256 identity mode is not implemented.
+- A batch is transaction-like, not an atomic or ACID filesystem transaction.
+  Rollback and Undo compensation are best-effort and can be incomplete.
+
+## Not implemented
+
+- GUI
+- Metadata quality evaluation
+- Filename fallback parsing
+- YouTube lookup
+- AI-based metadata resolution
+- Direct integration with the YouTube Audio Downloader
+
+## Public application API
+
+Application and future UI layers can import planning models and
+`RenamePlanner`, call the read-only `preflight`, execute an approved plan with
+`RenameExecutor`, and pass a successful `ExecutionResult` to `UndoExecutor`.
+Execution and Undo return immutable structured result models; callers do not
+need container-specific metadata tags or internal movement helpers.
 
 ## Install and test
 
