@@ -1,9 +1,9 @@
 # Music Renamer Core
 
-Music Renamer Core v0.2b reads embedded metadata from Opus and M4A files,
+Music Renamer Core v0.2c reads embedded metadata from Opus and M4A files,
 builds identity-aware rename plans, and can execute an explicitly approved
-plan with a two-phase rename and best-effort rollback. It never edits embedded
-metadata or audio contents.
+plan with a two-phase rename, best-effort rollback, and same-session Undo. It
+never edits embedded metadata or audio contents.
 
 The compatibility contract is documented in
 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md).
@@ -98,5 +98,38 @@ change concurrently, so no-replace errors are recorded and trigger
 best-effort compensation. A multi-file batch is transaction-like, not an
 atomic, ACID, guaranteed-rollback, or crash-safe filesystem transaction.
 
-User-triggered Undo and persistent transaction history are intentionally not
-part of v0.2b.
+## Same-session Undo
+
+Only an `ExecutionResult` whose outcome is `SUCCEEDED` is eligible for Undo.
+The same `UndoExecutor` instance remembers successful Undo operations during
+the current process, while filesystem identity and path validation also make a
+second attempt safe to reject:
+
+```python
+from music_renamer_core import UndoExecutor, UndoOutcome
+
+undo_executor = UndoExecutor()
+undo_result = undo_executor.undo(result)
+if undo_result.outcome is not UndoOutcome.SUCCEEDED:
+    for issue in undo_result.preflight_issues:
+        print(issue.code, issue.path, issue.message)
+```
+
+Undo first verifies the complete batch without mutation. Every recorded
+destination must still be the same regular file captured after execution, and
+every original source path must either be vacant or be a valid dependency of
+that transaction. External modification, replacement, removal, or an unrelated
+source-path occupant rejects the entire Undo operation.
+
+Accepted batches use a reverse two-phase movement: destinations move to unique
+same-directory Undo temps, then those temps move to the original sources. All
+movements use the same no-overwrite primitive as forward execution. If Undo
+fails, best-effort two-phase compensation attempts to restore the filesystem to
+the successful-renamed state and reports whether that restoration was complete.
+
+Undo exists only in the current process/session. There is no persistent Undo
+history, transaction journal, process-restart Undo, or crash recovery. Rename,
+rollback, Undo, and Undo compensation remain transaction-like multi-file
+operations rather than atomic or ACID filesystem transactions. Compensation is
+best-effort, and external filesystem changes can cause Undo rejection or an
+incomplete restoration result.

@@ -368,7 +368,7 @@ class RenameExecutor:
         )
 
     def _finalize(self, operation: _Operation) -> RenameOperationResult:
-        location, path = self._observe(operation)
+        location, path, identity = self._observe(operation)
         return RenameOperationResult(
             item_id=operation.item.item_id,
             source_path=operation.item.source_path,
@@ -380,16 +380,24 @@ class RenameExecutor:
             rollback_error=operation.rollback_error,
             final_location=location,
             final_path=path,
+            post_execution_identity=(
+                identity
+                if operation.forward_state is ForwardState.COMMITTED
+                and location is FinalLocation.DESTINATION
+                else None
+            ),
         )
 
-    def _observe(self, operation: _Operation) -> tuple[FinalLocation, Path | None]:
+    def _observe(
+        self, operation: _Operation
+    ) -> tuple[FinalLocation, Path | None, FileIdentitySnapshot | None]:
         expected = operation.item.source_identity
         candidates = (
             (FinalLocation.SOURCE, operation.item.source_path),
             (FinalLocation.TEMPORARY, operation.temporary_path),
             (FinalLocation.DESTINATION, operation.item.destination_path),
         )
-        matches: list[tuple[FinalLocation, Path]] = []
+        matches: list[tuple[FinalLocation, Path, FileIdentitySnapshot]] = []
         any_entry = False
         seen: set[str] = set()
         for location, path in candidates:
@@ -403,18 +411,17 @@ class RenameExecutor:
                 if not self.filesystem.exact_entry_exists(path):
                     continue
                 any_entry = True
-                if expected is None or identities_match(
-                    expected, self.filesystem.capture_identity(path)
-                ):
-                    matches.append((location, path))
+                actual = self.filesystem.capture_identity(path)
+                if expected is None or identities_match(expected, actual):
+                    matches.append((location, path, actual))
             except OSError:
                 any_entry = True
 
         if len(matches) == 1:
             return matches[0]
         if not any_entry:
-            return FinalLocation.MISSING, None
-        return FinalLocation.UNKNOWN, None
+            return FinalLocation.MISSING, None, None
+        return FinalLocation.UNKNOWN, None, None
 
     @staticmethod
     def _operation_error(

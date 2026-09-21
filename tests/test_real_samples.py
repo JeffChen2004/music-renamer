@@ -19,6 +19,8 @@ from music_renamer_core import (
     RenameStatus,
     TrackMetadata,
     TransactionOutcome,
+    UndoExecutor,
+    UndoOutcome,
 )
 
 
@@ -82,6 +84,12 @@ def _expected_metadata(format_id: str) -> TrackMetadata:
     )
 
 
+def _cover_bytes(path: Path, format_id: str) -> bytes:
+    if format_id == "774":
+        return base64.b64decode(OggOpus(path).tags["METADATA_BLOCK_PICTURE"][0])
+    return bytes(MP4(path).tags["covr"][0])
+
+
 @pytest.mark.parametrize("format_id", ["774", "141"])
 def test_real_downloader_sample_normalization_and_dry_run(format_id: str) -> None:
     path = _sample_path(format_id)
@@ -143,13 +151,14 @@ def test_real_samples_have_expected_physical_tags_and_jpeg_covers() -> None:
 
 
 @pytest.mark.parametrize("format_id", ["774", "141"])
-def test_real_sample_copy_can_be_renamed_without_content_change(
+def test_real_sample_copy_can_be_renamed_and_undone_without_content_change(
     format_id: str, tmp_path: Path
 ) -> None:
     original = _sample_path(format_id)
     copied = tmp_path / f"source{SAMPLES[format_id]['suffix']}"
     shutil.copy2(original, copied)
     original_hash = _sha256(original)
+    original_cover = _cover_bytes(original, format_id)
     expected_metadata = _expected_metadata(format_id)
 
     plan = RenamePlanner().plan([copied])
@@ -163,6 +172,7 @@ def test_real_sample_copy_can_be_renamed_without_content_change(
     assert _sha256(destination) == original_hash == SAMPLES[format_id]["sha256"]
     assert _sha256(original) == original_hash
     assert MutagenMetadataReader().read(destination) == expected_metadata
+    assert _cover_bytes(destination, format_id) == original_cover
     if format_id == "774":
         renamed = OggOpus(destination)
         picture = Picture(
@@ -172,3 +182,14 @@ def test_real_sample_copy_can_be_renamed_without_content_change(
     else:
         renamed = MP4(destination)
         assert renamed.tags["covr"][0].imageformat == MP4Cover.FORMAT_JPEG
+
+    undo = UndoExecutor().undo(result)
+
+    assert undo.outcome is UndoOutcome.SUCCEEDED
+    assert copied.exists()
+    assert not destination.exists()
+    assert _sha256(copied) == original_hash
+    assert _sha256(original) == original_hash
+    assert MutagenMetadataReader().read(copied) == expected_metadata
+    assert _cover_bytes(copied, format_id) == original_cover
+    assert not list(tmp_path.glob(".music-renamer-*.tmp"))

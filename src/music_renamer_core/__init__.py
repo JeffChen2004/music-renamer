@@ -3,6 +3,7 @@
 from .identity import FileIdentityError, capture_file_identity
 from .executor import RenameExecutor
 from .filesystem import FileSystem, LocalFileSystem, RenamePhase
+from .undo import UndoExecutor
 
 from .metadata import (
     MetadataReadError,
@@ -13,6 +14,7 @@ from .metadata import (
 )
 from .models import (
     DependencyKind,
+    CompensationState,
     ExecutionResult,
     FileIdentitySnapshot,
     FinalLocation,
@@ -27,6 +29,10 @@ from .models import (
     RollbackState,
     TrackMetadata,
     TransactionOutcome,
+    UndoOperationResult,
+    UndoOutcome,
+    UndoResult,
+    UndoState,
     ValidationIssue,
 )
 from .planner import RenamePlanner
@@ -40,6 +46,7 @@ from .templates import (
 
 __all__ = [
     "DependencyKind",
+    "CompensationState",
     "ExecutionResult",
     "FileSystem",
     "FileIdentityError",
@@ -65,6 +72,11 @@ __all__ = [
     "TemplateError",
     "TrackMetadata",
     "TransactionOutcome",
+    "UndoExecutor",
+    "UndoOperationResult",
+    "UndoOutcome",
+    "UndoResult",
+    "UndoState",
     "UnsupportedAudioFormatError",
     "ValidationIssue",
     "capture_file_identity",

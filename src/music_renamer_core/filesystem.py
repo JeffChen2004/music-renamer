@@ -17,6 +17,10 @@ class RenamePhase(str, Enum):
     COMMIT = "commit"
     ROLLBACK_EVACUATE = "rollback_evacuate"
     ROLLBACK_RESTORE = "rollback_restore"
+    UNDO_STAGE = "undo_stage"
+    UNDO_RESTORE = "undo_restore"
+    UNDO_COMPENSATE_EVACUATE = "undo_compensate_evacuate"
+    UNDO_COMPENSATE_RESTORE = "undo_compensate_restore"
 
 
 class FileSystem(Protocol):

@@ -167,6 +167,7 @@ class RenameOperationResult:
     rollback_error: OperationError | None
     final_location: FinalLocation
     final_path: Path | None
+    post_execution_identity: FileIdentitySnapshot | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,4 +178,51 @@ class ExecutionResult:
     finished_at: datetime
     outcome: TransactionOutcome
     operations: tuple[RenameOperationResult, ...]
+    preflight_issues: tuple[ValidationIssue, ...] = ()
+
+
+class UndoOutcome(str, Enum):
+    SUCCEEDED = "succeeded"
+    PREFLIGHT_REJECTED = "preflight_rejected"
+    FAILED_RESTORED = "failed_restored"
+    FAILED_RESTORE_INCOMPLETE = "failed_restore_incomplete"
+
+
+class UndoState(str, Enum):
+    NOT_APPLICABLE = "not_applicable"
+    NOT_STARTED = "not_started"
+    STAGED = "staged"
+    RESTORED = "restored"
+    FAILED = "failed"
+
+
+class CompensationState(str, Enum):
+    NOT_NEEDED = "not_needed"
+    NOT_ATTEMPTED = "not_attempted"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class UndoOperationResult:
+    item_id: UUID
+    destination_path: Path | None
+    temporary_path: Path | None
+    source_path: Path
+    undo_state: UndoState
+    undo_error: OperationError | None
+    compensation_state: CompensationState
+    compensation_errors: tuple[OperationError, ...]
+    final_location: FinalLocation
+    final_path: Path | None
+
+
+@dataclass(frozen=True, slots=True)
+class UndoResult:
+    undo_id: UUID
+    transaction_id: UUID
+    started_at: datetime
+    finished_at: datetime
+    outcome: UndoOutcome
+    operations: tuple[UndoOperationResult, ...]
     preflight_issues: tuple[ValidationIssue, ...] = ()
