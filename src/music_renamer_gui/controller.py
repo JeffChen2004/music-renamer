@@ -1,0 +1,161 @@
+"""Qt-independent application state and UI policy for the desktop shell."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
+from music_renamer_core import (
+    ExecutionResult,
+    RenamePlan,
+    RenameStatus,
+    TransactionOutcome,
+    UndoExecutor,
+    UndoOutcome,
+    UndoResult,
+)
+
+
+DEFAULT_TEMPLATE = "{artist} - {title}"
+
+
+class BusyTask(str, Enum):
+    NONE = "none"
+    SCANNING = "scanning"
+    PREFLIGHT = "preflight"
+    RENAMING = "renaming"
+    UNDOING = "undoing"
+
+
+@dataclass(frozen=True, slots=True)
+class DerivedUiState:
+    browse_enabled: bool
+    scan_enabled: bool
+    rename_enabled: bool
+    undo_enabled: bool
+    template_enabled: bool
+    busy_message: str
+
+
+class ApplicationController:
+    """Own session state without duplicating Core naming or safety logic."""
+
+    def __init__(self, *, undo_executor: UndoExecutor | None = None) -> None:
+        self.selected_folder: Path | None = None
+        self.template_text = DEFAULT_TEMPLATE
+        self.input_revision = 0
+        self.active_plan: RenamePlan | None = None
+        self.plan_revision: int | None = None
+        self.busy_task = BusyTask.NONE
+        self.latest_execution: ExecutionResult | None = None
+        self.undoable_execution: ExecutionResult | None = None
+        self.latest_undo: UndoResult | None = None
+        self.batch_message = "No preview"
+        self.undo_executor = undo_executor or UndoExecutor()
+
+    def select_folder(self, folder: str | Path) -> bool:
+        selected = Path(os.path.abspath(os.fspath(folder)))
+        if selected == self.selected_folder:
+            return False
+        self.selected_folder = selected
+        self.input_revision += 1
+        self._invalidate_plan()
+        self.latest_execution = None
+        self.undoable_execution = None
+        self.latest_undo = None
+        self.batch_message = "No preview"
+        return True
+
+    def set_template_text(self, template: str) -> bool:
+        if template == self.template_text:
+            return False
+        self.template_text = template
+        self.input_revision += 1
+        self._invalidate_plan()
+        self.batch_message = "No preview"
+        return True
+
+    def set_busy_task(self, task: BusyTask) -> None:
+        self.busy_task = task
+
+    def accept_plan(self, plan: RenamePlan, *, revision: int) -> bool:
+        """Install a plan only when it matches the current inputs."""
+
+        if revision != self.input_revision:
+            return False
+        self.active_plan = plan
+        self.plan_revision = revision
+        self.batch_message = "Preview ready"
+        return True
+
+    def record_execution_result(self, result: ExecutionResult) -> None:
+        """Record an externally produced result without executing anything."""
+
+        self.latest_execution = result
+        self.undoable_execution = (
+            result if result.outcome is TransactionOutcome.SUCCEEDED else None
+        )
+
+    def record_undo_result(self, result: UndoResult) -> None:
+        """Record an externally produced Undo result without invoking Undo."""
+
+        self.latest_undo = result
+        if result.outcome is UndoOutcome.SUCCEEDED:
+            self.undoable_execution = None
+
+    def request_preview_placeholder(self) -> None:
+        """Expose the intentional Phase A placeholder without creating a plan."""
+
+        self.batch_message = "Preview scanning will be added in Phase B"
+
+    def derive_ui_state(self) -> DerivedUiState:
+        idle = self.busy_task is BusyTask.NONE
+        return DerivedUiState(
+            browse_enabled=idle,
+            scan_enabled=(
+                idle
+                and self.selected_folder is not None
+                and bool(self.template_text.strip())
+            ),
+            rename_enabled=idle and self._has_current_actionable_plan(),
+            undo_enabled=idle and self._has_undoable_execution(),
+            template_enabled=idle,
+            busy_message=self._busy_message(),
+        )
+
+    def _invalidate_plan(self) -> None:
+        self.active_plan = None
+        self.plan_revision = None
+
+    def _has_current_actionable_plan(self) -> bool:
+        plan = self.active_plan
+        if plan is None or self.plan_revision != self.input_revision:
+            return False
+        if not plan.is_safe:
+            return False
+        return any(
+            item.status in (RenameStatus.READY, RenameStatus.WARNING)
+            for item in plan.items
+        )
+
+    def _has_undoable_execution(self) -> bool:
+        execution = self.undoable_execution
+        if execution is None or execution.outcome is not TransactionOutcome.SUCCEEDED:
+            return False
+        undo = self.latest_undo
+        return not (
+            undo is not None
+            and undo.transaction_id == execution.transaction_id
+            and undo.outcome is UndoOutcome.SUCCEEDED
+        )
+
+    def _busy_message(self) -> str:
+        return {
+            BusyTask.NONE: "",
+            BusyTask.SCANNING: "Scanning…",
+            BusyTask.PREFLIGHT: "Checking…",
+            BusyTask.RENAMING: "Renaming…",
+            BusyTask.UNDOING: "Undoing…",
+        }[self.busy_task]
