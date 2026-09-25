@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from music_renamer_core import (
     ExecutionResult,
@@ -16,6 +17,9 @@ from music_renamer_core import (
     UndoOutcome,
     UndoResult,
 )
+
+if TYPE_CHECKING:
+    from .workers import ScanRequest, ScanResult
 
 
 DEFAULT_TEMPLATE = "{artist} - {title}"
@@ -54,6 +58,8 @@ class ApplicationController:
         self.latest_undo: UndoResult | None = None
         self.batch_message = "No preview"
         self.undo_executor = undo_executor or UndoExecutor()
+        self._next_task_id = 0
+        self._active_scan_id: int | None = None
 
     def select_folder(self, folder: str | Path) -> bool:
         selected = Path(os.path.abspath(os.fspath(folder)))
@@ -80,6 +86,71 @@ class ApplicationController:
     def set_busy_task(self, task: BusyTask) -> None:
         self.busy_task = task
 
+    def begin_scan(self) -> ScanRequest | None:
+        """Capture one immutable scan request; never start a second concurrent scan."""
+
+        if not self.derive_ui_state().scan_enabled:
+            return None
+        from .workers import ScanRequest
+
+        assert self.selected_folder is not None
+        self._next_task_id += 1
+        request = ScanRequest(
+            task_id=self._next_task_id,
+            revision=self.input_revision,
+            folder=self.selected_folder,
+            template_text=self.template_text,
+        )
+        self._active_scan_id = request.task_id
+        self._invalidate_plan()
+        self.busy_task = BusyTask.SCANNING
+        self.batch_message = "Scanning…"
+        return request
+
+    def finish_scan(self, result: ScanResult) -> bool:
+        """Accept only the current task and revision; discard stale results."""
+
+        if (
+            self.busy_task is not BusyTask.SCANNING
+            or result.task_id != self._active_scan_id
+        ):
+            return False
+        self._active_scan_id = None
+        self.busy_task = BusyTask.NONE
+        if result.revision != self.input_revision:
+            return False
+        if result.failure is not None:
+            self._invalidate_plan()
+            self.batch_message = f"Scan failed: {result.failure.message}"
+            return True
+        if result.plan is None:
+            self._invalidate_plan()
+            self.batch_message = "Scan failed: no plan was returned."
+            return True
+        self.accept_plan(result.plan, revision=result.revision)
+        self.batch_message = (
+            "No supported .opus or .m4a files found."
+            if not result.candidate_paths
+            else "Preview ready."
+        )
+        return True
+
+    @property
+    def preview_summary(self) -> str:
+        plan = self.active_plan
+        if plan is None or self.plan_revision != self.input_revision:
+            return "No preview"
+        counts = {status: 0 for status in RenameStatus}
+        for item in plan.items:
+            counts[item.status] += 1
+        return (
+            f"{len(plan.items)} files · "
+            f"{counts[RenameStatus.READY]} ready · "
+            f"{counts[RenameStatus.WARNING]} warnings · "
+            f"{counts[RenameStatus.ERROR]} error · "
+            f"{counts[RenameStatus.UNCHANGED]} unchanged"
+        )
+
     def accept_plan(self, plan: RenamePlan, *, revision: int) -> bool:
         """Install a plan only when it matches the current inputs."""
 
@@ -104,11 +175,6 @@ class ApplicationController:
         self.latest_undo = result
         if result.outcome is UndoOutcome.SUCCEEDED:
             self.undoable_execution = None
-
-    def request_preview_placeholder(self) -> None:
-        """Expose the intentional Phase A placeholder without creating a plan."""
-
-        self.batch_message = "Preview scanning will be added in Phase B"
 
     def derive_ui_state(self) -> DerivedUiState:
         idle = self.busy_task is BusyTask.NONE

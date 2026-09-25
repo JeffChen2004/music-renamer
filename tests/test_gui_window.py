@@ -64,7 +64,7 @@ def test_scan_enablement_tracks_folder_and_template(qtbot, tmp_path: Path) -> No
     assert not window.scan_button.isEnabled()
 
 
-def test_scan_button_is_controlled_phase_a_placeholder(qtbot, tmp_path: Path) -> None:
+def test_scan_button_previews_empty_folder(qtbot, tmp_path: Path) -> None:
     controller = ApplicationController()
     controller.select_folder(tmp_path)
     window = MainWindow(controller)
@@ -72,5 +72,8 @@ def test_scan_button_is_controlled_phase_a_placeholder(qtbot, tmp_path: Path) ->
 
     qtbot.mouseClick(window.scan_button, Qt.MouseButton.LeftButton)
 
-    assert controller.active_plan is None
-    assert window.summary_label.text() == "Preview scanning will be added in Phase B"
+    qtbot.waitUntil(lambda: controller.active_plan is not None)
+    assert controller.active_plan.items == ()
+    assert window.summary_label.text().startswith("0 files")
+    assert window.batch_message_label.text() == "No supported .opus or .m4a files found."
+    assert not window.rename_button.isEnabled()

@@ -4,26 +4,36 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QFileDialog,
-    QFrame,
+    QHeaderView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QPushButton,
+    QTableView,
     QVBoxLayout,
     QWidget,
 )
 
 from .controller import ApplicationController
+from .table_model import PreviewTableModel
+from .workers import ScanFailure, ScanResult, ScanRunner, ThreadPoolScanRunner
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, controller: ApplicationController) -> None:
+    def __init__(
+        self,
+        controller: ApplicationController,
+        *,
+        scan_runner: ScanRunner | None = None,
+    ) -> None:
         super().__init__()
         self.controller = controller
+        self.scan_runner = scan_runner or ThreadPoolScanRunner()
         self.setWindowTitle("Music Renamer")
         self.resize(900, 560)
 
@@ -36,19 +46,18 @@ class MainWindow(QMainWindow):
         self.template_edit.setPlaceholderText("Filename template")
         self.scan_button = QPushButton("Scan / Refresh Preview")
 
-        self.preview_placeholder = QFrame()
-        self.preview_placeholder.setFrameShape(QFrame.Shape.StyledPanel)
-        self.preview_placeholder.setMinimumHeight(260)
-        preview_layout = QVBoxLayout(self.preview_placeholder)
-        preview_label = QLabel("Preview table will appear here in Phase B")
-        preview_layout.addStretch()
-        preview_layout.addWidget(
-            preview_label,
-            alignment=Qt.AlignmentFlag.AlignCenter,
+        self.preview_model = PreviewTableModel()
+        self.preview_table = QTableView()
+        self.preview_table.setModel(self.preview_model)
+        self.preview_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.preview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.preview_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Interactive
         )
-        preview_layout.addStretch()
+        self.preview_table.horizontalHeader().setStretchLastSection(True)
 
         self.summary_label = QLabel()
+        self.batch_message_label = QLabel()
         self.rename_button = QPushButton("Rename")
         self.undo_button = QPushButton("Undo")
 
@@ -67,7 +76,9 @@ class MainWindow(QMainWindow):
         template_layout.addWidget(self.scan_button)
         root_layout.addLayout(template_layout)
 
-        root_layout.addWidget(self.preview_placeholder, stretch=1)
+        root_layout.addWidget(self.preview_table, stretch=1)
+
+        root_layout.addWidget(self.batch_message_label)
 
         footer_layout = QHBoxLayout()
         footer_layout.addWidget(self.summary_label, stretch=1)
@@ -99,7 +110,9 @@ class MainWindow(QMainWindow):
         self.rename_button.setEnabled(ui_state.rename_enabled)
         self.undo_button.setEnabled(ui_state.undo_enabled)
         self.template_edit.setEnabled(ui_state.template_enabled)
-        self.summary_label.setText(self.controller.batch_message)
+        self.preview_model.set_plan(self.controller.active_plan)
+        self.summary_label.setText(self.controller.preview_summary)
+        self.batch_message_label.setText(self.controller.batch_message)
         self.statusBar().showMessage(ui_state.busy_message)
 
     def _browse_folder(self) -> None:
@@ -123,5 +136,21 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def _preview_requested(self) -> None:
-        self.controller.request_preview_placeholder()
+        request = self.controller.begin_scan()
+        if request is None:
+            return
+        self.render_state()
+        try:
+            self.scan_runner.submit(request, self._scan_completed)
+        except Exception as exc:
+            self._scan_completed(
+                ScanResult(
+                    request.task_id,
+                    request.revision,
+                    failure=ScanFailure(type(exc).__name__, str(exc) or type(exc).__name__),
+                )
+            )
+
+    def _scan_completed(self, result: ScanResult) -> None:
+        self.controller.finish_scan(result)
         self.render_state()
