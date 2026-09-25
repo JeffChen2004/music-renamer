@@ -308,7 +308,7 @@ class ApplicationController:
             self.latest_execution = None
             self.undoable_execution = None
             self._invalidate_for_refresh()
-            self.batch_message = f"Rename worker failed: {message}"
+            self.batch_message = f"Rename failed unexpectedly: {message}"
             return True
 
         self.latest_execution = execution
@@ -380,7 +380,7 @@ class ApplicationController:
             self.latest_undo = None
             self.undoable_execution = None
             self.batch_message = (
-                f"Undo worker failed: {message}. Inspect files manually."
+                f"Undo failed unexpectedly: {message}. Inspect files manually."
             )
             self._invalidate_for_refresh()
             return True

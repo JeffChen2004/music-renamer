@@ -175,7 +175,7 @@ class QtDialogService:
         box.setWindowTitle("Rename result")
         box.setIcon(QMessageBox.Icon.Critical)
         if worker_failure is not None:
-            box.setText("The rename worker failed unexpectedly.")
+            box.setText("Rename failed unexpectedly.")
             box.setInformativeText(worker_failure.message)
         elif result is not None:
             box.setText(result.outcome.value.replace("_", " ").capitalize())
