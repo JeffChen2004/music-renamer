@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker
+from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -19,9 +20,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .controller import ApplicationController
+from music_renamer_core import RenameStatus, TransactionOutcome
+
+from .controller import ApplicationController, BusyTask, PreflightDisposition
+from .dialogs import DialogService, QtDialogService
 from .table_model import PreviewTableModel
-from .workers import ScanFailure, ScanResult, ScanRunner, ThreadPoolScanRunner
+from .workers import (
+    ExecutionWorkerResult,
+    OperationRunner,
+    PreflightWorkerResult,
+    ScanFailure,
+    ScanResult,
+    ScanRunner,
+    ThreadPoolOperationRunner,
+    ThreadPoolScanRunner,
+    WorkerFailure,
+)
 
 
 class MainWindow(QMainWindow):
@@ -30,10 +44,14 @@ class MainWindow(QMainWindow):
         controller: ApplicationController,
         *,
         scan_runner: ScanRunner | None = None,
+        operation_runner: OperationRunner | None = None,
+        dialog_service: DialogService | None = None,
     ) -> None:
         super().__init__()
         self.controller = controller
         self.scan_runner = scan_runner or ThreadPoolScanRunner()
+        self.operation_runner = operation_runner or ThreadPoolOperationRunner()
+        self.dialog_service = dialog_service or QtDialogService()
         self.setWindowTitle("Music Renamer")
         self.resize(900, 560)
 
@@ -91,6 +109,7 @@ class MainWindow(QMainWindow):
         self.browse_button.clicked.connect(self._browse_folder)
         self.template_edit.textChanged.connect(self._template_changed)
         self.scan_button.clicked.connect(self._preview_requested)
+        self.rename_button.clicked.connect(self._rename_requested)
         self.render_state()
 
     def render_state(self) -> None:
@@ -136,7 +155,10 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def _preview_requested(self) -> None:
-        request = self.controller.begin_scan()
+        self._start_scan()
+
+    def _start_scan(self, *, preserve_message: bool = False) -> None:
+        request = self.controller.begin_scan(preserve_message=preserve_message)
         if request is None:
             return
         self.render_state()
@@ -154,3 +176,88 @@ class MainWindow(QMainWindow):
     def _scan_completed(self, result: ScanResult) -> None:
         self.controller.finish_scan(result)
         self.render_state()
+
+    def _rename_requested(self) -> None:
+        request = self.controller.begin_preflight()
+        if request is None:
+            self.render_state()
+            return
+        self.render_state()
+        try:
+            self.operation_runner.submit_preflight(request, self._preflight_completed)
+        except Exception as exc:
+            self._preflight_completed(
+                PreflightWorkerResult(
+                    request.task_id,
+                    request.revision,
+                    request.plan.plan_id,
+                    failure=WorkerFailure(type(exc).__name__, str(exc) or type(exc).__name__),
+                )
+            )
+
+    def _preflight_completed(self, result: PreflightWorkerResult) -> None:
+        disposition = self.controller.finish_preflight(result)
+        self.render_state()
+        if disposition is PreflightDisposition.STALE:
+            return
+        if disposition is not PreflightDisposition.READY:
+            self.dialog_service.show_preflight_failure(self, result)
+            self._start_scan(preserve_message=True)
+            return
+
+        plan = self.controller.active_plan
+        if plan is None or not self.dialog_service.confirm_rename(self, plan):
+            self.controller.cancel_preflight_confirmation(result.task_id)
+            self.render_state()
+            return
+        allow_warnings = any(item.status is RenameStatus.WARNING for item in plan.items)
+        execution_request = self.controller.begin_execution(
+            result.task_id,
+            allow_warnings=allow_warnings,
+        )
+        if execution_request is None:
+            self.controller.cancel_preflight_confirmation(result.task_id)
+            self.render_state()
+            return
+        self.render_state()
+        try:
+            self.operation_runner.submit_execution(
+                execution_request,
+                self._execution_completed,
+            )
+        except Exception as exc:
+            self._execution_completed(
+                ExecutionWorkerResult(
+                    execution_request.task_id,
+                    execution_request.revision,
+                    execution_request.plan.plan_id,
+                    failure=WorkerFailure(type(exc).__name__, str(exc) or type(exc).__name__),
+                )
+            )
+
+    def _execution_completed(self, result: ExecutionWorkerResult) -> None:
+        if not self.controller.finish_execution(result):
+            return
+        self.render_state()
+        execution = result.execution_result
+        if result.failure is not None or (
+            execution is not None
+            and execution.outcome
+            not in (TransactionOutcome.SUCCEEDED, TransactionOutcome.NO_OP)
+        ):
+            self.dialog_service.show_execution_failure(
+                self,
+                execution,
+                result.failure,
+            )
+        self._start_scan(preserve_message=True)
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        if self.controller.busy_task is not BusyTask.NONE:
+            event.ignore()
+            self.dialog_service.show_operation_in_progress(
+                self,
+                self.controller.busy_task,
+            )
+            return
+        super().closeEvent(event)

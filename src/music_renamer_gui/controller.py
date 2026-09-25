@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 
 from music_renamer_core import (
     ExecutionResult,
+    ForwardState,
+    PreflightResult,
     RenamePlan,
     RenameStatus,
     TransactionOutcome,
@@ -19,7 +21,14 @@ from music_renamer_core import (
 )
 
 if TYPE_CHECKING:
-    from .workers import ScanRequest, ScanResult
+    from .workers import (
+        ExecutionRequest,
+        ExecutionWorkerResult,
+        PreflightRequest,
+        PreflightWorkerResult,
+        ScanRequest,
+        ScanResult,
+    )
 
 
 DEFAULT_TEMPLATE = "{artist} - {title}"
@@ -31,6 +40,13 @@ class BusyTask(str, Enum):
     PREFLIGHT = "preflight"
     RENAMING = "renaming"
     UNDOING = "undoing"
+
+
+class PreflightDisposition(str, Enum):
+    READY = "ready"
+    REJECTED = "rejected"
+    FAILED = "failed"
+    STALE = "stale"
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,12 +70,18 @@ class ApplicationController:
         self.plan_revision: int | None = None
         self.busy_task = BusyTask.NONE
         self.latest_execution: ExecutionResult | None = None
+        self.latest_preflight: PreflightResult | None = None
         self.undoable_execution: ExecutionResult | None = None
         self.latest_undo: UndoResult | None = None
         self.batch_message = "No preview"
         self.undo_executor = undo_executor or UndoExecutor()
         self._next_task_id = 0
         self._active_scan_id: int | None = None
+        self._active_scan_preserve_message = False
+        self._active_preflight_id: int | None = None
+        self._active_execution_id: int | None = None
+        self._active_execution_revision: int | None = None
+        self._active_execution_plan_id = None
 
     def select_folder(self, folder: str | Path) -> bool:
         selected = Path(os.path.abspath(os.fspath(folder)))
@@ -86,7 +108,7 @@ class ApplicationController:
     def set_busy_task(self, task: BusyTask) -> None:
         self.busy_task = task
 
-    def begin_scan(self) -> ScanRequest | None:
+    def begin_scan(self, *, preserve_message: bool = False) -> ScanRequest | None:
         """Capture one immutable scan request; never start a second concurrent scan."""
 
         if not self.derive_ui_state().scan_enabled:
@@ -102,9 +124,11 @@ class ApplicationController:
             template_text=self.template_text,
         )
         self._active_scan_id = request.task_id
+        self._active_scan_preserve_message = preserve_message
         self._invalidate_plan()
         self.busy_task = BusyTask.SCANNING
-        self.batch_message = "Scanning…"
+        if not preserve_message:
+            self.batch_message = "Scanning…"
         return request
 
     def finish_scan(self, result: ScanResult) -> bool:
@@ -115,24 +139,197 @@ class ApplicationController:
             or result.task_id != self._active_scan_id
         ):
             return False
+        preserve_message = self._active_scan_preserve_message
+        previous_message = self.batch_message
         self._active_scan_id = None
+        self._active_scan_preserve_message = False
         self.busy_task = BusyTask.NONE
         if result.revision != self.input_revision:
             return False
         if result.failure is not None:
             self._invalidate_plan()
-            self.batch_message = f"Scan failed: {result.failure.message}"
+            if not preserve_message:
+                self.batch_message = f"Scan failed: {result.failure.message}"
             return True
         if result.plan is None:
             self._invalidate_plan()
             self.batch_message = "Scan failed: no plan was returned."
             return True
         self.accept_plan(result.plan, revision=result.revision)
-        self.batch_message = (
-            "No supported .opus or .m4a files found."
-            if not result.candidate_paths
-            else "Preview ready."
+        if preserve_message:
+            self.batch_message = previous_message
+        else:
+            self.batch_message = (
+                "No supported .opus or .m4a files found."
+                if not result.candidate_paths
+                else "Preview ready."
+            )
+        return True
+
+    def begin_preflight(self) -> PreflightRequest | None:
+        """Capture the current executable plan for read-only GUI preflight."""
+
+        if not self.derive_ui_state().rename_enabled:
+            return None
+        from .workers import PreflightRequest
+
+        plan = self.active_plan
+        assert plan is not None
+        self._next_task_id += 1
+        request = PreflightRequest(self._next_task_id, self.input_revision, plan)
+        self._active_preflight_id = request.task_id
+        self.latest_preflight = None
+        self.busy_task = BusyTask.PREFLIGHT
+        self.batch_message = "Checking filesystem…"
+        return request
+
+    def finish_preflight(
+        self, result: PreflightWorkerResult
+    ) -> PreflightDisposition:
+        """Keep a valid preflight owned until confirmation is cancelled or accepted."""
+
+        if (
+            self.busy_task is not BusyTask.PREFLIGHT
+            or result.task_id != self._active_preflight_id
+        ):
+            return PreflightDisposition.STALE
+        plan = self.active_plan
+        if (
+            result.revision != self.input_revision
+            or self.plan_revision != self.input_revision
+            or plan is None
+            or result.plan_id != plan.plan_id
+        ):
+            self._active_preflight_id = None
+            self.busy_task = BusyTask.NONE
+            return PreflightDisposition.STALE
+        if result.failure is not None or result.preflight_result is None:
+            message = (
+                result.failure.message
+                if result.failure is not None
+                else "No preflight result was returned."
+            )
+            self._active_preflight_id = None
+            self.busy_task = BusyTask.NONE
+            self.latest_preflight = None
+            self._invalidate_for_refresh()
+            self.batch_message = f"Preflight failed: {message}"
+            return PreflightDisposition.FAILED
+        self.latest_preflight = result.preflight_result
+        if not result.preflight_result.is_valid:
+            issue = result.preflight_result.issues[0]
+            self._active_preflight_id = None
+            self.busy_task = BusyTask.NONE
+            self._invalidate_for_refresh()
+            self.batch_message = f"Preflight rejected: {issue.message}"
+            return PreflightDisposition.REJECTED
+        self.batch_message = "Preflight passed. Awaiting confirmation."
+        return PreflightDisposition.READY
+
+    def cancel_preflight_confirmation(self, task_id: int) -> bool:
+        if (
+            self.busy_task is not BusyTask.PREFLIGHT
+            or task_id != self._active_preflight_id
+        ):
+            return False
+        self._active_preflight_id = None
+        self.busy_task = BusyTask.NONE
+        self.batch_message = "Rename cancelled. Preview unchanged."
+        return True
+
+    def begin_execution(
+        self, preflight_task_id: int, *, allow_warnings: bool
+    ) -> ExecutionRequest | None:
+        """Start mutation only from the still-current, successfully checked plan."""
+
+        plan = self.active_plan
+        if (
+            self.busy_task is not BusyTask.PREFLIGHT
+            or preflight_task_id != self._active_preflight_id
+            or plan is None
+            or self.plan_revision != self.input_revision
+            or self.latest_preflight is None
+            or not self.latest_preflight.is_valid
+            or self.latest_preflight.plan_id != plan.plan_id
+            or not self._has_current_actionable_plan()
+        ):
+            return None
+        has_warnings = any(item.status is RenameStatus.WARNING for item in plan.items)
+        if has_warnings and not allow_warnings:
+            return None
+        from .workers import ExecutionRequest
+
+        self._next_task_id += 1
+        request = ExecutionRequest(
+            self._next_task_id,
+            self.input_revision,
+            plan,
+            allow_warnings,
         )
+        self._active_preflight_id = None
+        self._active_execution_id = request.task_id
+        self._active_execution_revision = request.revision
+        self._active_execution_plan_id = plan.plan_id
+        self.busy_task = BusyTask.RENAMING
+        self.latest_execution = None
+        self.undoable_execution = None
+        self.latest_undo = None
+        self.batch_message = "Renaming…"
+        return request
+
+    def finish_execution(self, result: ExecutionWorkerResult) -> bool:
+        """Map the owned Core result, then invalidate the preview for rescan."""
+
+        if (
+            self.busy_task is not BusyTask.RENAMING
+            or result.task_id != self._active_execution_id
+            or result.revision != self._active_execution_revision
+            or result.plan_id != self._active_execution_plan_id
+        ):
+            return False
+        self._active_execution_id = None
+        self._active_execution_revision = None
+        self._active_execution_plan_id = None
+        self.busy_task = BusyTask.NONE
+        self.latest_preflight = None
+
+        execution = result.execution_result
+        if result.failure is not None or execution is None:
+            message = (
+                result.failure.message
+                if result.failure is not None
+                else "No execution result was returned."
+            )
+            self.latest_execution = None
+            self.undoable_execution = None
+            self._invalidate_for_refresh()
+            self.batch_message = f"Rename worker failed: {message}"
+            return True
+
+        self.latest_execution = execution
+        self.undoable_execution = (
+            execution
+            if execution.outcome is TransactionOutcome.SUCCEEDED
+            else None
+        )
+        committed = sum(
+            operation.forward_state is ForwardState.COMMITTED
+            for operation in execution.operations
+        )
+        self.batch_message = {
+            TransactionOutcome.SUCCEEDED: f"Renamed {committed} files successfully.",
+            TransactionOutcome.PREFLIGHT_REJECTED: (
+                "Rename stopped because the filesystem changed before execution."
+            ),
+            TransactionOutcome.FAILED_ROLLED_BACK: (
+                "Rename failed; files were restored by best-effort rollback."
+            ),
+            TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE: (
+                "Rename failed; rollback is incomplete. Review file locations."
+            ),
+            TransactionOutcome.NO_OP: "No files were renamed.",
+        }[execution.outcome]
+        self._invalidate_for_refresh()
         return True
 
     @property
@@ -194,6 +391,10 @@ class ApplicationController:
     def _invalidate_plan(self) -> None:
         self.active_plan = None
         self.plan_revision = None
+
+    def _invalidate_for_refresh(self) -> None:
+        self.input_revision += 1
+        self._invalidate_plan()
 
     def _has_current_actionable_plan(self) -> bool:
         plan = self.active_plan

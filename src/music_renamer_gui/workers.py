@@ -6,10 +6,18 @@ import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
+from uuid import UUID
 
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
-from music_renamer_core import RenamePlan, RenamePlanner
+from music_renamer_core import (
+    ExecutionResult,
+    PreflightResult,
+    RenameExecutor,
+    RenamePlan,
+    RenamePlanner,
+    preflight,
+)
 
 from .discovery import discover_candidates
 
@@ -37,6 +45,42 @@ class ScanResult:
     failure: ScanFailure | None = None
 
 
+WorkerFailure = ScanFailure
+
+
+@dataclass(frozen=True, slots=True)
+class PreflightRequest:
+    task_id: int
+    revision: int
+    plan: RenamePlan
+
+
+@dataclass(frozen=True, slots=True)
+class PreflightWorkerResult:
+    task_id: int
+    revision: int
+    plan_id: UUID
+    preflight_result: PreflightResult | None = None
+    failure: WorkerFailure | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionRequest:
+    task_id: int
+    revision: int
+    plan: RenamePlan
+    allow_warnings: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionWorkerResult:
+    task_id: int
+    revision: int
+    plan_id: UUID
+    execution_result: ExecutionResult | None = None
+    failure: WorkerFailure | None = None
+
+
 def plan_folder(request: ScanRequest) -> ScanResult:
     """Do all disk enumeration and Core planning away from the GUI thread."""
 
@@ -53,8 +97,67 @@ def plan_folder(request: ScanRequest) -> ScanResult:
         )
 
 
+def check_plan(request: PreflightRequest) -> PreflightWorkerResult:
+    try:
+        result = preflight(request.plan)
+        return PreflightWorkerResult(
+            request.task_id,
+            request.revision,
+            request.plan.plan_id,
+            preflight_result=result,
+        )
+    except Exception as exc:
+        traceback.print_exc()
+        return PreflightWorkerResult(
+            request.task_id,
+            request.revision,
+            request.plan.plan_id,
+            failure=WorkerFailure(type(exc).__name__, str(exc) or type(exc).__name__),
+        )
+
+
+def execute_plan(
+    request: ExecutionRequest,
+    *,
+    executor: RenameExecutor | None = None,
+) -> ExecutionWorkerResult:
+    try:
+        result = (executor or RenameExecutor()).execute(
+            request.plan,
+            allow_warnings=request.allow_warnings,
+        )
+        return ExecutionWorkerResult(
+            request.task_id,
+            request.revision,
+            request.plan.plan_id,
+            execution_result=result,
+        )
+    except Exception as exc:
+        traceback.print_exc()
+        return ExecutionWorkerResult(
+            request.task_id,
+            request.revision,
+            request.plan.plan_id,
+            failure=WorkerFailure(type(exc).__name__, str(exc) or type(exc).__name__),
+        )
+
+
 class ScanRunner(Protocol):
     def submit(self, request: ScanRequest, on_result: Callable[[ScanResult], None]) -> None: ...
+
+
+class OperationRunner(Protocol):
+    def submit_preflight(
+        self,
+        request: PreflightRequest,
+        on_result: Callable[[PreflightWorkerResult], None],
+    ) -> None: ...
+
+    def submit_execution(
+        self,
+        request: ExecutionRequest,
+        on_result: Callable[[ExecutionWorkerResult], None],
+    ) -> None: ...
 
 
 class _WorkerSignals(QObject):
@@ -69,6 +172,16 @@ class _ScanRunnable(QRunnable):
 
     def run(self) -> None:
         self.signals.finished.emit(plan_folder(self.request))
+
+
+class _OperationRunnable(QRunnable):
+    def __init__(self, operation: Callable[[], object]) -> None:
+        super().__init__()
+        self.operation = operation
+        self.signals = _WorkerSignals()
+
+    def run(self) -> None:
+        self.signals.finished.emit(self.operation())
 
 
 class ThreadPoolScanRunner:
@@ -86,6 +199,46 @@ class ThreadPoolScanRunner:
         self._active = worker
 
         def deliver(result: ScanResult) -> None:
+            self._active = None
+            on_result(result)
+
+        worker.signals.finished.connect(deliver)
+        try:
+            self.pool.start(worker)
+        except Exception:
+            self._active = None
+            raise
+
+
+class ThreadPoolOperationRunner:
+    """Serialize GUI preflight and execution without owning Core semantics."""
+
+    def __init__(self) -> None:
+        self.pool = QThreadPool()
+        self.pool.setMaxThreadCount(1)
+        self._active: _OperationRunnable | None = None
+
+    def submit_preflight(
+        self,
+        request: PreflightRequest,
+        on_result: Callable[[PreflightWorkerResult], None],
+    ) -> None:
+        self._submit(lambda: check_plan(request), on_result)
+
+    def submit_execution(
+        self,
+        request: ExecutionRequest,
+        on_result: Callable[[ExecutionWorkerResult], None],
+    ) -> None:
+        self._submit(lambda: execute_plan(request), on_result)
+
+    def _submit(self, operation: Callable[[], object], on_result: Callable) -> None:
+        if self._active is not None:
+            raise RuntimeError("A filesystem operation is already in progress")
+        worker = _OperationRunnable(operation)
+        self._active = worker
+
+        def deliver(result: object) -> None:
             self._active = None
             on_result(result)
 

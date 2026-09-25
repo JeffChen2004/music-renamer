@@ -8,10 +8,18 @@ import pytest
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication
 
-from music_renamer_core import RenameStatus
+from music_renamer_core import RenamePlan, RenameStatus, TransactionOutcome
 from music_renamer_gui.controller import ApplicationController
 from music_renamer_gui.table_model import PreviewTableModel
-from music_renamer_gui.workers import ScanRequest, ThreadPoolScanRunner, plan_folder
+from music_renamer_gui.workers import (
+    ExecutionRequest,
+    PreflightRequest,
+    ScanRequest,
+    ThreadPoolOperationRunner,
+    ThreadPoolScanRunner,
+    execute_plan,
+    plan_folder,
+)
 
 
 def test_empty_folder_produces_real_empty_core_plan(tmp_path: Path) -> None:
@@ -58,6 +66,48 @@ def test_threadpool_worker_delivers_result_on_gui_thread(qtbot, tmp_path: Path) 
     qtbot.waitUntil(lambda: bool(received))
     assert received[0][0].plan is not None
     assert received[0][1] == QApplication.instance().thread()
+
+
+def test_operation_threadpool_delivers_preflight_and_execution_on_gui_thread(
+    qtbot,
+) -> None:
+    runner = ThreadPoolOperationRunner()
+    plan = RenamePlan(())
+    preflight_received = []
+    runner.submit_preflight(
+        PreflightRequest(1, 0, plan),
+        lambda result: preflight_received.append((result, QThread.currentThread())),
+    )
+    qtbot.waitUntil(lambda: bool(preflight_received))
+    assert preflight_received[0][0].preflight_result.is_valid
+    assert preflight_received[0][1] == QApplication.instance().thread()
+
+    execution_received = []
+    runner.submit_execution(
+        ExecutionRequest(2, 0, plan, False),
+        lambda result: execution_received.append((result, QThread.currentThread())),
+    )
+    qtbot.waitUntil(lambda: bool(execution_received))
+    assert execution_received[0][0].execution_result.outcome is TransactionOutcome.NO_OP
+    assert execution_received[0][1] == QApplication.instance().thread()
+
+
+def test_unexpected_executor_exception_becomes_structured_worker_failure(capsys) -> None:
+    class ExplodingExecutor:
+        def execute(self, plan, *, allow_warnings=False):
+            raise RuntimeError("unexpected executor failure")
+
+    plan = RenamePlan(())
+    result = execute_plan(
+        ExecutionRequest(1, 0, plan, False),
+        executor=ExplodingExecutor(),
+    )
+
+    assert result.execution_result is None
+    assert result.failure is not None
+    assert result.failure.kind == "RuntimeError"
+    assert result.failure.message == "unexpected executor failure"
+    assert "Traceback" in capsys.readouterr().err
 
 
 def _real_sample(suffix: str) -> Path:
