@@ -16,6 +16,8 @@ from music_renamer_core import (
     RenameExecutor,
     RenamePlan,
     RenamePlanner,
+    UndoExecutor,
+    UndoResult,
     preflight,
 )
 
@@ -81,6 +83,22 @@ class ExecutionWorkerResult:
     failure: WorkerFailure | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class UndoRequest:
+    task_id: int
+    revision: int
+    transaction: ExecutionResult
+
+
+@dataclass(frozen=True, slots=True)
+class UndoWorkerResult:
+    task_id: int
+    revision: int
+    transaction_id: UUID
+    undo_result: UndoResult | None = None
+    failure: WorkerFailure | None = None
+
+
 def plan_folder(request: ScanRequest) -> ScanResult:
     """Do all disk enumeration and Core planning away from the GUI thread."""
 
@@ -142,6 +160,29 @@ def execute_plan(
         )
 
 
+def execute_undo(
+    request: UndoRequest,
+    *,
+    executor: UndoExecutor,
+) -> UndoWorkerResult:
+    try:
+        result = executor.undo(request.transaction)
+        return UndoWorkerResult(
+            request.task_id,
+            request.revision,
+            request.transaction.transaction_id,
+            undo_result=result,
+        )
+    except Exception as exc:
+        traceback.print_exc()
+        return UndoWorkerResult(
+            request.task_id,
+            request.revision,
+            request.transaction.transaction_id,
+            failure=WorkerFailure(type(exc).__name__, str(exc) or type(exc).__name__),
+        )
+
+
 class ScanRunner(Protocol):
     def submit(self, request: ScanRequest, on_result: Callable[[ScanResult], None]) -> None: ...
 
@@ -157,6 +198,12 @@ class OperationRunner(Protocol):
         self,
         request: ExecutionRequest,
         on_result: Callable[[ExecutionWorkerResult], None],
+    ) -> None: ...
+
+    def submit_undo(
+        self,
+        request: UndoRequest,
+        on_result: Callable[[UndoWorkerResult], None],
     ) -> None: ...
 
 
@@ -213,10 +260,11 @@ class ThreadPoolScanRunner:
 class ThreadPoolOperationRunner:
     """Serialize GUI preflight and execution without owning Core semantics."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, undo_executor: UndoExecutor) -> None:
         self.pool = QThreadPool()
         self.pool.setMaxThreadCount(1)
         self._active: _OperationRunnable | None = None
+        self.undo_executor = undo_executor
 
     def submit_preflight(
         self,
@@ -231,6 +279,16 @@ class ThreadPoolOperationRunner:
         on_result: Callable[[ExecutionWorkerResult], None],
     ) -> None:
         self._submit(lambda: execute_plan(request), on_result)
+
+    def submit_undo(
+        self,
+        request: UndoRequest,
+        on_result: Callable[[UndoWorkerResult], None],
+    ) -> None:
+        self._submit(
+            lambda: execute_undo(request, executor=self.undo_executor),
+            on_result,
+        )
 
     def _submit(self, operation: Callable[[], object], on_result: Callable) -> None:
         if self._active is not None:

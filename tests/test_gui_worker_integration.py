@@ -2,13 +2,23 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication
 
-from music_renamer_core import RenamePlan, RenameStatus, TransactionOutcome
+from music_renamer_core import (
+    ExecutionResult,
+    RenamePlan,
+    RenameStatus,
+    TransactionOutcome,
+    UndoExecutor,
+    UndoOutcome,
+    UndoResult,
+)
 from music_renamer_gui.controller import ApplicationController
 from music_renamer_gui.table_model import PreviewTableModel
 from music_renamer_gui.workers import (
@@ -17,6 +27,8 @@ from music_renamer_gui.workers import (
     ScanRequest,
     ThreadPoolOperationRunner,
     ThreadPoolScanRunner,
+    UndoRequest,
+    execute_undo,
     execute_plan,
     plan_folder,
 )
@@ -71,7 +83,7 @@ def test_threadpool_worker_delivers_result_on_gui_thread(qtbot, tmp_path: Path) 
 def test_operation_threadpool_delivers_preflight_and_execution_on_gui_thread(
     qtbot,
 ) -> None:
-    runner = ThreadPoolOperationRunner()
+    runner = ThreadPoolOperationRunner(undo_executor=UndoExecutor())
     plan = RenamePlan(())
     preflight_received = []
     runner.submit_preflight(
@@ -91,6 +103,19 @@ def test_operation_threadpool_delivers_preflight_and_execution_on_gui_thread(
     assert execution_received[0][0].execution_result.outcome is TransactionOutcome.NO_OP
     assert execution_received[0][1] == QApplication.instance().thread()
 
+    now = datetime.now(timezone.utc)
+    transaction = ExecutionResult(
+        uuid4(), plan.plan_id, now, now, TransactionOutcome.SUCCEEDED, ()
+    )
+    undo_received = []
+    runner.submit_undo(
+        UndoRequest(3, 0, transaction),
+        lambda result: undo_received.append((result, QThread.currentThread())),
+    )
+    qtbot.waitUntil(lambda: bool(undo_received))
+    assert undo_received[0][0].undo_result.outcome is UndoOutcome.PREFLIGHT_REJECTED
+    assert undo_received[0][1] == QApplication.instance().thread()
+
 
 def test_unexpected_executor_exception_becomes_structured_worker_failure(capsys) -> None:
     class ExplodingExecutor:
@@ -107,6 +132,40 @@ def test_unexpected_executor_exception_becomes_structured_worker_failure(capsys)
     assert result.failure is not None
     assert result.failure.kind == "RuntimeError"
     assert result.failure.message == "unexpected executor failure"
+    assert "Traceback" in capsys.readouterr().err
+
+
+def test_undo_worker_success_and_unexpected_exception_are_structured(capsys) -> None:
+    now = datetime.now(timezone.utc)
+    transaction = ExecutionResult(
+        uuid4(), uuid4(), now, now, TransactionOutcome.SUCCEEDED, ()
+    )
+    expected = UndoResult(
+        uuid4(), transaction.transaction_id, now, now, UndoOutcome.SUCCEEDED, ()
+    )
+
+    class SuccessfulUndoExecutor:
+        def undo(self, received):
+            assert received is transaction
+            return expected
+
+    success = execute_undo(
+        UndoRequest(1, 4, transaction), executor=SuccessfulUndoExecutor()
+    )
+    assert success.undo_result is expected
+    assert success.failure is None
+
+    class ExplodingUndoExecutor:
+        def undo(self, received):
+            raise RuntimeError("unexpected undo failure")
+
+    failure = execute_undo(
+        UndoRequest(2, 4, transaction), executor=ExplodingUndoExecutor()
+    )
+    assert failure.undo_result is None
+    assert failure.failure is not None
+    assert failure.failure.kind == "RuntimeError"
+    assert failure.failure.message == "unexpected undo failure"
     assert "Traceback" in capsys.readouterr().err
 
 

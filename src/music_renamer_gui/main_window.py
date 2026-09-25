@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from music_renamer_core import RenameStatus, TransactionOutcome
+from music_renamer_core import RenameStatus, TransactionOutcome, UndoOutcome
 
 from .controller import ApplicationController, BusyTask, PreflightDisposition
 from .dialogs import DialogService, QtDialogService
@@ -34,6 +34,7 @@ from .workers import (
     ScanRunner,
     ThreadPoolOperationRunner,
     ThreadPoolScanRunner,
+    UndoWorkerResult,
     WorkerFailure,
 )
 
@@ -50,7 +51,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.controller = controller
         self.scan_runner = scan_runner or ThreadPoolScanRunner()
-        self.operation_runner = operation_runner or ThreadPoolOperationRunner()
+        self.operation_runner = operation_runner or ThreadPoolOperationRunner(
+            undo_executor=controller.undo_executor
+        )
         self.dialog_service = dialog_service or QtDialogService()
         self.setWindowTitle("Music Renamer")
         self.resize(900, 560)
@@ -110,6 +113,7 @@ class MainWindow(QMainWindow):
         self.template_edit.textChanged.connect(self._template_changed)
         self.scan_button.clicked.connect(self._preview_requested)
         self.rename_button.clicked.connect(self._rename_requested)
+        self.undo_button.clicked.connect(self._undo_requested)
         self.render_state()
 
     def render_state(self) -> None:
@@ -248,6 +252,39 @@ class MainWindow(QMainWindow):
             self.dialog_service.show_execution_failure(
                 self,
                 execution,
+                result.failure,
+            )
+        self._start_scan(preserve_message=True)
+
+    def _undo_requested(self) -> None:
+        request = self.controller.begin_undo()
+        if request is None:
+            self.render_state()
+            return
+        self.render_state()
+        try:
+            self.operation_runner.submit_undo(request, self._undo_completed)
+        except Exception as exc:
+            self._undo_completed(
+                UndoWorkerResult(
+                    request.task_id,
+                    request.revision,
+                    request.transaction.transaction_id,
+                    failure=WorkerFailure(type(exc).__name__, str(exc) or type(exc).__name__),
+                )
+            )
+
+    def _undo_completed(self, result: UndoWorkerResult) -> None:
+        if not self.controller.finish_undo(result):
+            return
+        self.render_state()
+        undo = result.undo_result
+        if result.failure is not None or (
+            undo is not None and undo.outcome is not UndoOutcome.SUCCEEDED
+        ):
+            self.dialog_service.show_undo_failure(
+                self,
+                undo,
                 result.failure,
             )
         self._start_scan(preserve_message=True)

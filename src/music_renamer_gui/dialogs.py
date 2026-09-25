@@ -6,7 +6,14 @@ from typing import Protocol
 
 from PySide6.QtWidgets import QMessageBox, QWidget
 
-from music_renamer_core import ExecutionResult, FinalLocation, RenamePlan, RenameStatus
+from music_renamer_core import (
+    ExecutionResult,
+    FinalLocation,
+    RenamePlan,
+    RenameStatus,
+    UndoOutcome,
+    UndoResult,
+)
 
 from .controller import BusyTask
 from .workers import PreflightWorkerResult, WorkerFailure
@@ -27,6 +34,13 @@ class DialogService(Protocol):
     ) -> None: ...
 
     def show_operation_in_progress(self, parent: QWidget, task: BusyTask) -> None: ...
+
+    def show_undo_failure(
+        self,
+        parent: QWidget,
+        result: UndoResult | None,
+        worker_failure: WorkerFailure | None,
+    ) -> None: ...
 
 
 def execution_failure_details(result: ExecutionResult) -> str:
@@ -53,6 +67,40 @@ def execution_failure_details(result: ExecutionResult) -> str:
         )
         if errors:
             line += "\nError: " + "; ".join(errors)
+        details.append(line)
+    return "\n\n".join(details)
+
+
+def undo_failure_details(result: UndoResult) -> str:
+    """Render Undo issues and incomplete final locations without guessing."""
+
+    details = [
+        f"{issue.code}: {issue.message}"
+        + (f" ({issue.path})" if issue.path is not None else "")
+        for issue in result.preflight_issues
+    ]
+    for operation in result.operations:
+        errors = []
+        if operation.undo_error is not None:
+            errors.append(f"Undo error: {operation.undo_error.message}")
+        errors.extend(
+            f"Compensation error: {error.message}"
+            for error in operation.compensation_errors
+        )
+        if not errors and result.outcome is UndoOutcome.PREFLIGHT_REJECTED:
+            continue
+        final = (
+            "Unknown — inspect manually"
+            if operation.final_location is FinalLocation.UNKNOWN
+            else f"{operation.final_location.value} {operation.final_path or '—'}"
+        )
+        line = (
+            f"Original source: {operation.source_path}\n"
+            f"Renamed destination: {operation.destination_path or '—'}\n"
+            f"Final: {final}"
+        )
+        if errors:
+            line += "\n" + "\n".join(errors)
         details.append(line)
     return "\n\n".join(details)
 
@@ -143,3 +191,35 @@ class QtDialogService:
             "Operation in progress",
             f"Please wait for the current {task.value} operation to finish.",
         )
+
+    def show_undo_failure(
+        self,
+        parent: QWidget,
+        result: UndoResult | None,
+        worker_failure: WorkerFailure | None,
+    ) -> None:
+        box = QMessageBox(parent)
+        box.setWindowTitle("Undo result")
+        box.setIcon(QMessageBox.Icon.Critical)
+        if worker_failure is not None:
+            box.setText("Undo failed unexpectedly. Inspect files manually.")
+            box.setInformativeText(worker_failure.message)
+        elif result is not None:
+            messages = {
+                UndoOutcome.PREFLIGHT_REJECTED: (
+                    "Undo cannot continue because one or more renamed files have changed."
+                ),
+                UndoOutcome.FAILED_RESTORED: (
+                    "Undo failed, but the renamed state was restored."
+                ),
+                UndoOutcome.FAILED_RESTORE_INCOMPLETE: (
+                    "Undo failed and recovery is incomplete. Inspect files manually."
+                ),
+                UndoOutcome.SUCCEEDED: "Undo completed successfully.",
+            }
+            box.setText(messages[result.outcome])
+            details = undo_failure_details(result)
+            if details:
+                box.setDetailedText(details)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.exec()

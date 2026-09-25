@@ -28,6 +28,8 @@ if TYPE_CHECKING:
         PreflightWorkerResult,
         ScanRequest,
         ScanResult,
+        UndoRequest,
+        UndoWorkerResult,
     )
 
 
@@ -82,6 +84,9 @@ class ApplicationController:
         self._active_execution_id: int | None = None
         self._active_execution_revision: int | None = None
         self._active_execution_plan_id = None
+        self._active_undo_id: int | None = None
+        self._active_undo_revision: int | None = None
+        self._active_undo_transaction_id = None
 
     def select_folder(self, folder: str | Path) -> bool:
         selected = Path(os.path.abspath(os.fspath(folder)))
@@ -329,6 +334,74 @@ class ApplicationController:
             ),
             TransactionOutcome.NO_OP: "No files were renamed.",
         }[execution.outcome]
+        self._invalidate_for_refresh()
+        return True
+
+    def begin_undo(self) -> UndoRequest | None:
+        """Capture the single eligible session transaction for background Undo."""
+
+        if not self.derive_ui_state().undo_enabled:
+            return None
+        from .workers import UndoRequest
+
+        transaction = self.undoable_execution
+        assert transaction is not None
+        self._next_task_id += 1
+        request = UndoRequest(self._next_task_id, self.input_revision, transaction)
+        self._active_undo_id = request.task_id
+        self._active_undo_revision = request.revision
+        self._active_undo_transaction_id = transaction.transaction_id
+        self.busy_task = BusyTask.UNDOING
+        self.batch_message = "Undoing…"
+        return request
+
+    def finish_undo(self, result: UndoWorkerResult) -> bool:
+        """Map an owned Core Undo result and invalidate the preview for rescan."""
+
+        if (
+            self.busy_task is not BusyTask.UNDOING
+            or result.task_id != self._active_undo_id
+            or result.revision != self._active_undo_revision
+            or result.transaction_id != self._active_undo_transaction_id
+        ):
+            return False
+        self._active_undo_id = None
+        self._active_undo_revision = None
+        self._active_undo_transaction_id = None
+        self.busy_task = BusyTask.NONE
+
+        undo = result.undo_result
+        if result.failure is not None or undo is None:
+            message = (
+                result.failure.message
+                if result.failure is not None
+                else "No Undo result was returned."
+            )
+            self.latest_undo = None
+            self.undoable_execution = None
+            self.batch_message = (
+                f"Undo worker failed: {message}. Inspect files manually."
+            )
+            self._invalidate_for_refresh()
+            return True
+
+        self.latest_undo = undo
+        if undo.outcome is UndoOutcome.SUCCEEDED:
+            self.undoable_execution = None
+            self.batch_message = "Undo completed successfully."
+        elif undo.outcome is UndoOutcome.PREFLIGHT_REJECTED:
+            self.batch_message = (
+                "Undo cannot continue because one or more renamed files have changed."
+            )
+        elif undo.outcome is UndoOutcome.FAILED_RESTORED:
+            self.batch_message = (
+                "Undo failed, but the renamed state was restored. You can retry Undo."
+            )
+        else:
+            self.undoable_execution = None
+            self.batch_message = (
+                "Undo failed and recovery is incomplete. Inspect files manually."
+            )
         self._invalidate_for_refresh()
         return True
 

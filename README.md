@@ -1,9 +1,13 @@
-# Music Renamer Core
+# Music Renamer
 
 Music Renamer Core v0.2.0 reads embedded metadata from Opus and M4A files,
 builds identity-aware rename plans, and can execute an explicitly approved
 plan with a two-phase rename, best-effort rollback, and same-session Undo. It
 never edits embedded metadata or audio contents.
+
+An optional PySide6 desktop GUI can scan one folder, build a background rename
+preview, confirm and safely execute the current plan, and Undo the latest
+successful rename during the same application session.
 
 The compatibility contract is documented in
 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md).
@@ -23,6 +27,8 @@ The core does not import or otherwise depend on the Downloader project.
 - Supports identity-checked, same-session Undo with best-effort compensation.
 - Is integration-tested against real Downloader-generated Opus and M4A files,
   including normalized metadata, embedded JPEG covers, and content hashes.
+- Provides an optional PySide6 GUI with non-recursive folder discovery,
+  read-only preview, safe Rename confirmation, and same-session Undo.
 
 ## Current limitations
 
@@ -35,10 +41,11 @@ The core does not import or otherwise depend on the Downloader project.
   modification time; SHA-256 identity mode is not implemented.
 - A batch is transaction-like, not an atomic or ACID filesystem transaction.
   Rollback and Undo compensation are best-effort and can be incomplete.
+- GUI folder discovery is non-recursive. The GUI does not yet correct metadata,
+  persist Undo history, or provide crash recovery.
 
 ## Not implemented
 
-- GUI
 - Metadata quality evaluation
 - Filename fallback parsing
 - YouTube lookup
@@ -59,6 +66,13 @@ need container-specific metadata tags or internal movement helpers.
 py -m venv .venv
 .venv\Scripts\python -m pip install -e ".[test]"
 .venv\Scripts\python -m pytest
+```
+
+Install and run the optional GUI with:
+
+```powershell
+.venv\Scripts\python -m pip install -e ".[gui]"
+.venv\Scripts\python -m music_renamer_gui
 ```
 
 ## Dry-run example
