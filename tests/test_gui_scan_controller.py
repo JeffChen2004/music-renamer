@@ -158,7 +158,6 @@ def test_template_and_folder_change_clear_existing_preview(tmp_path: Path) -> No
     controller.set_template_text("{title}")
     assert controller.active_plan is None
     assert controller.preview_summary == "No preview"
-    assert not controller.derive_ui_state().rename_enabled
 
     request = controller.begin_scan()
     assert request is not None
@@ -166,3 +165,21 @@ def test_template_and_folder_change_clear_existing_preview(tmp_path: Path) -> No
     controller.select_folder(tmp_path / "other")
     assert controller.active_plan is None
     assert controller.preview_summary == "No preview"
+
+
+def test_invalid_template_revision_rejects_stale_scan_result(tmp_path: Path) -> None:
+    controller = ApplicationController()
+    controller.select_folder(tmp_path)
+    request = controller.begin_scan()
+    assert request is not None
+
+    controller.set_template_text("{artist")
+
+    assert not controller.template_validation.is_valid
+    assert not controller.finish_scan(
+        _result(request, _plan(tmp_path, RenameStatus.READY))
+    )
+    assert controller.active_plan is None
+    assert controller.preview_summary == "No preview"
+    assert not controller.derive_ui_state().scan_enabled
+    assert not controller.derive_ui_state().rename_enabled

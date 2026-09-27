@@ -14,10 +14,12 @@ from music_renamer_core import (
     PreflightResult,
     RenamePlan,
     RenameStatus,
+    TemplateValidationResult,
     TransactionOutcome,
     UndoExecutor,
     UndoOutcome,
     UndoResult,
+    validate_filename_template,
 )
 
 if TYPE_CHECKING:
@@ -67,6 +69,9 @@ class ApplicationController:
     def __init__(self, *, undo_executor: UndoExecutor | None = None) -> None:
         self.selected_folder: Path | None = None
         self.template_text = DEFAULT_TEMPLATE
+        self.template_validation: TemplateValidationResult = (
+            validate_filename_template(DEFAULT_TEMPLATE)
+        )
         self.input_revision = 0
         self.active_plan: RenamePlan | None = None
         self.plan_revision: int | None = None
@@ -105,6 +110,7 @@ class ApplicationController:
         if template == self.template_text:
             return False
         self.template_text = template
+        self.template_validation = validate_filename_template(template)
         self.input_revision += 1
         self._invalidate_plan()
         self.batch_message = "No preview"
@@ -453,7 +459,7 @@ class ApplicationController:
             scan_enabled=(
                 idle
                 and self.selected_folder is not None
-                and bool(self.template_text.strip())
+                and self.template_validation.is_valid
             ),
             rename_enabled=idle and self._has_current_actionable_plan(),
             undo_enabled=idle and self._has_undoable_execution(),
@@ -472,6 +478,8 @@ class ApplicationController:
     def _has_current_actionable_plan(self) -> bool:
         plan = self.active_plan
         if plan is None or self.plan_revision != self.input_revision:
+            return False
+        if not self.template_validation.is_valid:
             return False
         if not plan.is_safe:
             return False

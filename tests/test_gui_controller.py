@@ -54,6 +54,8 @@ def test_initial_state() -> None:
 
     assert controller.selected_folder is None
     assert controller.template_text == DEFAULT_TEMPLATE
+    assert controller.template_validation.is_valid
+    assert controller.template_validation.used_fields == ("artist", "title")
     assert controller.input_revision == 0
     assert controller.active_plan is None
     assert controller.plan_revision is None
@@ -109,6 +111,54 @@ def test_template_change_increments_revision_and_invalidates_plan(
     assert controller.plan_revision is None
 
 
+def test_setting_same_template_does_not_revalidate_or_increment_revision() -> None:
+    controller = ApplicationController()
+    validation = controller.template_validation
+
+    assert not controller.set_template_text(DEFAULT_TEMPLATE)
+    assert controller.input_revision == 0
+    assert controller.template_validation is validation
+
+
+@pytest.mark.parametrize(
+    ("template", "issue_code"),
+    [
+        ("{artist_name}", "unknown_placeholder"),
+        ("{artist", "malformed_template"),
+        ("   ", "empty_template"),
+    ],
+)
+def test_invalid_template_state_disables_scan_and_rename(
+    tmp_path: Path,
+    template: str,
+    issue_code: str,
+) -> None:
+    controller = ApplicationController()
+    controller.select_folder(tmp_path)
+    controller.accept_plan(
+        _ready_plan(tmp_path),
+        revision=controller.input_revision,
+    )
+
+    assert controller.set_template_text(template)
+
+    assert not controller.template_validation.is_valid
+    assert controller.template_validation.issues[0].code == issue_code
+    assert controller.active_plan is None
+    assert controller.preview_summary == "No preview"
+    assert not controller.derive_ui_state().scan_enabled
+    assert not controller.derive_ui_state().rename_enabled
+
+
+def test_valid_template_and_folder_enable_scan(tmp_path: Path) -> None:
+    controller = ApplicationController()
+    controller.select_folder(tmp_path)
+    controller.set_template_text("【{artist}】 {title}")
+
+    assert controller.template_validation.is_valid
+    assert controller.derive_ui_state().scan_enabled
+
+
 def test_template_change_preserves_undoable_execution(tmp_path: Path) -> None:
     controller = ApplicationController()
     controller.select_folder(tmp_path)
@@ -116,7 +166,7 @@ def test_template_change_preserves_undoable_execution(tmp_path: Path) -> None:
     execution = _successful_execution(plan)
     controller.record_execution_result(execution)
 
-    controller.set_template_text("{title}")
+    controller.set_template_text("{unknown}")
 
     assert controller.undoable_execution is execution
     assert controller.derive_ui_state().undo_enabled

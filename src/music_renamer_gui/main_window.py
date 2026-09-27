@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -24,6 +24,7 @@ from music_renamer_core import RenameStatus, TransactionOutcome, UndoOutcome
 
 from .controller import ApplicationController, BusyTask, PreflightDisposition
 from .dialogs import DialogService, QtDialogService
+from .format_editor import FilenameFormatEditor
 from .table_model import PreviewTableModel
 from .workers import (
     ExecutionWorkerResult,
@@ -56,15 +57,16 @@ class MainWindow(QMainWindow):
         )
         self.dialog_service = dialog_service or QtDialogService()
         self.setWindowTitle("Music Renamer")
-        self.resize(900, 560)
+        self.resize(900, 720)
 
         self.folder_path_edit = QLineEdit()
         self.folder_path_edit.setReadOnly(True)
         self.folder_path_edit.setPlaceholderText("Select a folder containing audio files")
         self.browse_button = QPushButton("Browse…")
 
-        self.template_edit = QLineEdit()
-        self.template_edit.setPlaceholderText("Filename template")
+        self.format_editor = FilenameFormatEditor()
+        self.template_edit = self.format_editor.template_edit
+        self.template_validation_label = self.format_editor.validation_label
         self.scan_button = QPushButton("Scan / Refresh Preview")
 
         self.preview_model = PreviewTableModel()
@@ -92,9 +94,11 @@ class MainWindow(QMainWindow):
         root_layout.addLayout(folder_layout)
 
         template_layout = QHBoxLayout()
-        template_layout.addWidget(QLabel("Filename template:"))
-        template_layout.addWidget(self.template_edit, stretch=1)
-        template_layout.addWidget(self.scan_button)
+        template_layout.addWidget(self.format_editor, stretch=1)
+        template_layout.addWidget(
+            self.scan_button,
+            alignment=Qt.AlignmentFlag.AlignTop,
+        )
         root_layout.addLayout(template_layout)
 
         root_layout.addWidget(self.preview_table, stretch=1)
@@ -132,7 +136,8 @@ class MainWindow(QMainWindow):
         self.scan_button.setEnabled(ui_state.scan_enabled)
         self.rename_button.setEnabled(ui_state.rename_enabled)
         self.undo_button.setEnabled(ui_state.undo_enabled)
-        self.template_edit.setEnabled(ui_state.template_enabled)
+        self.format_editor.set_editor_enabled(ui_state.template_enabled)
+        self.format_editor.set_validation(self.controller.template_validation)
         self.preview_model.set_plan(self.controller.active_plan)
         self.summary_label.setText(self.controller.preview_summary)
         self.batch_message_label.setText(self.controller.batch_message)
