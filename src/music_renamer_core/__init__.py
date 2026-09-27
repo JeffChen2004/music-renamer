@@ -41,7 +41,11 @@ from .sanitization import sanitize_windows_stem
 from .templates import (
     FilenameTemplate,
     MissingTemplateValueError,
+    SUPPORTED_TEMPLATE_FIELDS,
     TemplateError,
+    TemplateValidationIssue,
+    TemplateValidationResult,
+    validate_filename_template,
 )
 
 __all__ = [
@@ -69,7 +73,10 @@ __all__ = [
     "RenameStatus",
     "RenamePhase",
     "RollbackState",
+    "SUPPORTED_TEMPLATE_FIELDS",
     "TemplateError",
+    "TemplateValidationIssue",
+    "TemplateValidationResult",
     "TrackMetadata",
     "TransactionOutcome",
     "UndoExecutor",
@@ -84,4 +91,5 @@ __all__ = [
     "normalize_opus_tags",
     "preflight",
     "sanitize_windows_stem",
+    "validate_filename_template",
 ]

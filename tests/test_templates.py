@@ -1,9 +1,16 @@
+from dataclasses import fields
+
 import pytest
 
 from music_renamer_core import (
     FilenameTemplate,
     MissingTemplateValueError,
+    SUPPORTED_TEMPLATE_FIELDS,
+    TemplateError,
+    TemplateValidationIssue,
+    TemplateValidationResult,
     TrackMetadata,
+    validate_filename_template,
 )
 
 
@@ -35,3 +42,122 @@ def test_future_placeholders_are_already_supported() -> None:
         "02 - Album - Song"
     )
 
+
+EXPECTED_TEMPLATE_FIELDS = (
+    "title",
+    "artist",
+    "album",
+    "track_number",
+    "date",
+    "youtube_id",
+    "source_url",
+    "playlist_title",
+    "playlist_index",
+    "playlist_id",
+    "source_format_id",
+    "source_codec",
+    "source_abr",
+    "source_client",
+    "source_quality",
+    "download_date",
+)
+
+
+def test_supported_field_catalog_is_complete_ordered_and_schema_derived() -> None:
+    assert SUPPORTED_TEMPLATE_FIELDS == EXPECTED_TEMPLATE_FIELDS
+    assert SUPPORTED_TEMPLATE_FIELDS == tuple(
+        field.name for field in fields(TrackMetadata)
+    )
+
+
+@pytest.mark.parametrize(
+    ("pattern", "used_fields"),
+    [
+        ("{artist} - {title}", ("artist", "title")),
+        ("【{artist}】 {title}", ("artist", "title")),
+        ("{artist} - {artist}", ("artist",)),
+        ("{{literal}} - {title}", ("title",)),
+        ("前奏 【{artist}】 {title}", ("artist", "title")),
+    ],
+)
+def test_valid_templates_return_ordered_deduplicated_fields(
+    pattern: str, used_fields: tuple[str, ...]
+) -> None:
+    result = validate_filename_template(pattern)
+
+    assert result == TemplateValidationResult(True, used_fields, ())
+    assert FilenameTemplate(pattern).used_fields == used_fields
+
+
+@pytest.mark.parametrize("field_name", EXPECTED_TEMPLATE_FIELDS)
+def test_every_supported_field_validates_individually(field_name: str) -> None:
+    result = validate_filename_template("{" + field_name + "}")
+
+    assert result.is_valid
+    assert result.used_fields == (field_name,)
+    assert result.issues == ()
+
+
+@pytest.mark.parametrize(
+    ("pattern", "issue_code"),
+    [
+        ("", "empty_template"),
+        ("   ", "empty_template"),
+        ("literal only", "no_placeholder"),
+        ("{{artist}}", "no_placeholder"),
+        ("{unknown}", "unknown_placeholder"),
+        ("{artist", "malformed_template"),
+        ("artist}", "malformed_template"),
+        ("{artist:>10}", "unsupported_format_spec"),
+        ("{artist!r}", "unsupported_conversion"),
+        ("{artist.name}", "unsupported_attribute_access"),
+        ("{artist[0]}", "unsupported_index_access"),
+    ],
+)
+def test_invalid_templates_return_stable_issue_codes(
+    pattern: str, issue_code: str
+) -> None:
+    result = validate_filename_template(pattern)
+
+    assert not result.is_valid
+    assert result.used_fields == ()
+    assert len(result.issues) == 1
+    assert result.issues[0].code == issue_code
+    assert result.issues[0].message
+    assert isinstance(result.issues[0], TemplateValidationIssue)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "{artist} - {title}",
+        "【{artist}】 {title}",
+        "{artist} - {artist}",
+        "{{literal}} - {title}",
+        *["{" + field_name + "}" for field_name in EXPECTED_TEMPLATE_FIELDS],
+    ],
+)
+def test_valid_result_matches_filename_template_construction(pattern: str) -> None:
+    assert validate_filename_template(pattern).is_valid
+    assert isinstance(FilenameTemplate(pattern), FilenameTemplate)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "",
+        "   ",
+        "literal only",
+        "{unknown}",
+        "{artist",
+        "artist}",
+        "{artist:>10}",
+        "{artist!r}",
+        "{artist.name}",
+        "{artist[0]}",
+    ],
+)
+def test_invalid_result_preserves_template_error_contract(pattern: str) -> None:
+    assert not validate_filename_template(pattern).is_valid
+    with pytest.raises(TemplateError):
+        FilenameTemplate(pattern)
