@@ -92,7 +92,7 @@ def test_successful_undo_clears_slot_and_repeated_undo_is_rejected(
     )
     assert controller.latest_undo is result
     assert controller.undoable_execution is None
-    assert "successfully" in controller.batch_message
+    assert "成功完成" in controller.batch_message
     assert not controller.derive_ui_state().undo_enabled
     assert controller.begin_undo() is None
 
@@ -100,9 +100,9 @@ def test_successful_undo_clears_slot_and_repeated_undo_is_rejected(
 @pytest.mark.parametrize(
     ("outcome", "slot_preserved", "message"),
     [
-        (UndoOutcome.PREFLIGHT_REJECTED, True, "renamed files have changed"),
-        (UndoOutcome.FAILED_RESTORED, True, "renamed state was restored"),
-        (UndoOutcome.FAILED_RESTORE_INCOMPLETE, False, "recovery is incomplete"),
+        (UndoOutcome.PREFLIGHT_REJECTED, True, "已重新命名的檔案發生變更"),
+        (UndoOutcome.FAILED_RESTORED, True, "已恢復為重新命名後的狀態"),
+        (UndoOutcome.FAILED_RESTORE_INCOMPLETE, False, "復原補償不完整"),
     ],
 )
 def test_undo_failure_outcome_mapping_and_refresh(

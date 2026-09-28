@@ -30,7 +30,7 @@ def test_table_columns_rows_values_and_immutable_mapping(tmp_path: Path) -> None
     assert model.columnCount() == 6
     assert [model.headerData(i, Qt.Orientation.Horizontal) for i in range(6)] == list(model.HEADERS)
     assert [model.index(0, i).data() for i in range(6)] == [
-        "original.opus", destination.name, "Frédéric Chopin", "Nocturne", "Ready", ""
+        "original.opus", destination.name, "Frédéric Chopin", "Nocturne", "就緒", ""
     ]
     assert model.index(0, 0).data(Qt.ItemDataRole.ToolTipRole) == str(source)
     assert model.index(0, 1).data(Qt.ItemDataRole.ToolTipRole) == str(destination)
@@ -53,7 +53,7 @@ def test_missing_metadata_destination_and_structured_reason(tmp_path: Path) -> N
     model.set_plan(RenamePlan((item,)))
 
     assert [model.index(0, i).data() for i in range(6)] == [
-        "bad.m4a", "—", "—", "—", "Error", "Unreadable tags"
+        "bad.m4a", "—", "—", "—", "錯誤", "無法讀取中繼資料"
     ]
     tooltip = model.index(0, 5).data(Qt.ItemDataRole.ToolTipRole)
     assert "metadata_read_failed" in tooltip
@@ -77,9 +77,9 @@ def test_warning_reason_and_plan_reset(tmp_path: Path) -> None:
     model = PreviewTableModel()
     model.set_plan(RenamePlan((warning, unchanged)))
 
-    assert model.index(0, 4).data() == "Warning"
+    assert model.index(0, 4).data() == "警告"
     assert model.index(0, 5).data() == "Filename adjusted"
-    assert model.index(1, 4).data() == "Unchanged"
+    assert model.index(1, 4).data() == "不變"
     assert model.index(0, 2).data() == "—"
     model.set_plan(None)
     assert model.rowCount() == 0

@@ -77,26 +77,26 @@ def test_inline_validation_uses_controller_core_result(qtbot, tmp_path) -> None:
     window = MainWindow(controller)
     qtbot.addWidget(window)
 
-    assert window.template_validation_label.text() == "Valid format"
+    assert window.template_validation_label.text() == "格式有效"
     assert window.scan_button.isEnabled()
 
     window.template_edit.setText("{artist_name}")
 
     assert controller.template_validation.issues[0].code == "unknown_placeholder"
-    assert window.template_validation_label.text() == "Unknown field in format."
+    assert window.template_validation_label.text() == "格式中含有未知欄位。"
     assert not window.scan_button.isEnabled()
     assert not window.rename_button.isEnabled()
 
     window.template_edit.setText("{artist")
 
     assert controller.template_validation.issues[0].code == "malformed_template"
-    assert window.template_validation_label.text() == "Malformed template."
+    assert window.template_validation_label.text() == "格式語法不正確。"
     assert not window.scan_button.isEnabled()
 
     window.template_edit.setText("【{artist}】 {title}")
 
     assert controller.template_validation.is_valid
-    assert window.template_validation_label.text() == "Valid format"
+    assert window.template_validation_label.text() == "格式有效"
     assert window.scan_button.isEnabled()
 
 
@@ -105,7 +105,7 @@ def test_help_explains_extension_and_examples(qtbot) -> None:
     qtbot.addWidget(window)
 
     help_text = window.format_editor.help_label.text()
-    assert "Original .opus / .m4a extension is preserved automatically." in help_text
+    assert "原始 .opus / .m4a 副檔名會自動保留。" in help_text
     assert "{artist} - {title}" in help_text
     assert "【{artist}】 {title}" in help_text
     assert "{track_number}. 【{artist}】 {title}" in help_text
@@ -136,7 +136,7 @@ def test_template_edit_clears_preview_without_creating_gui_plan(qtbot, tmp_path)
 
     assert controller.active_plan is None
     assert window.preview_model.rowCount() == 0
-    assert window.summary_label.text() == "No preview"
+    assert window.summary_label.text() == "尚無預覽"
     assert not window.rename_button.isEnabled()
 
 

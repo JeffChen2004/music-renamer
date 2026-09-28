@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+from music_renamer_core import ArtistAliasRule
+from music_renamer_gui import app
+from music_renamer_gui.settings import ArtistAliasSettingsStore
+
+
+class FakeApplication:
+    def __init__(self, arguments) -> None:
+        self.arguments = arguments
+
+    def setApplicationName(self, name: str) -> None:
+        self.name = name
+
+    def exec(self) -> int:
+        return 0
+
+
+class CapturingWindow:
+    instances = []
+
+    def __init__(self, controller, *, alias_settings) -> None:
+        self.controller = controller
+        self.alias_settings = alias_settings
+        self.shown = False
+        self.instances.append(self)
+
+    def show(self) -> None:
+        self.shown = True
+
+
+def _run_app(monkeypatch, appdata: Path) -> CapturingWindow:
+    CapturingWindow.instances.clear()
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setattr(app, "QApplication", FakeApplication)
+    monkeypatch.setattr(app, "MainWindow", CapturingWindow)
+
+    assert app.main(["music-renamer"]) == 0
+
+    assert len(CapturingWindow.instances) == 1
+    window = CapturingWindow.instances[0]
+    assert window.shown
+    return window
+
+
+def test_application_startup_loads_valid_aliases(
+    monkeypatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "Music Renamer" / "settings.json"
+    rules = (ArtistAliasRule("Raw", "Canonical"),)
+    ArtistAliasSettingsStore(path).save(rules)
+
+    window = _run_app(monkeypatch, tmp_path)
+
+    assert window.controller.artist_alias_rules == rules
+    assert window.controller.settings_warning_details is None
+    assert window.alias_settings.path == path
+
+
+def test_application_startup_survives_malformed_alias_settings(
+    monkeypatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "Music Renamer" / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{broken", encoding="utf-8")
+
+    window = _run_app(monkeypatch, tmp_path)
+
+    assert window.controller.artist_alias_rules == ()
+    assert "malformed_json" in window.controller.settings_warning_details
+    assert "無法載入" in window.controller.batch_message
+    assert path.read_text(encoding="utf-8") == "{broken"

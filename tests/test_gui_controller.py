@@ -145,7 +145,7 @@ def test_invalid_template_state_disables_scan_and_rename(
     assert not controller.template_validation.is_valid
     assert controller.template_validation.issues[0].code == issue_code
     assert controller.active_plan is None
-    assert controller.preview_summary == "No preview"
+    assert controller.preview_summary == "尚無預覽"
     assert not controller.derive_ui_state().scan_enabled
     assert not controller.derive_ui_state().rename_enabled
 

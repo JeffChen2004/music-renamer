@@ -234,7 +234,7 @@ def test_confirmation_cancel_has_zero_execution_and_keeps_plan(qtbot, tmp_path: 
     assert controller.active_plan is plan
     assert controller.busy_task is BusyTask.NONE
     assert window.rename_button.isEnabled()
-    assert "cancelled" in window.batch_message_label.text().lower()
+    assert "已取消重新命名" in window.batch_message_label.text()
 
 
 def test_warning_confirmation_passes_explicit_acknowledgement(qtbot, tmp_path: Path) -> None:
@@ -278,20 +278,20 @@ def test_success_banner_and_fresh_preview_after_execution(qtbot, tmp_path: Path)
 
     assert controller.busy_task is BusyTask.SCANNING
     assert len(scans.requests) == 1
-    assert "Renamed 1 files successfully" in window.batch_message_label.text()
+    assert "已成功重新命名 1 個檔案" in window.batch_message_label.text()
     fresh = _plan(tmp_path, RenameStatus.UNCHANGED)
     scans.finish(fresh)
     assert controller.active_plan is fresh
     assert window.preview_model.item_at(0).status is RenameStatus.UNCHANGED
-    assert "Renamed 1 files successfully" in window.batch_message_label.text()
+    assert "已成功重新命名 1 個檔案" in window.batch_message_label.text()
     assert not window.rename_button.isEnabled()
 
 
 @pytest.mark.parametrize(
     ("outcome", "message"),
     [
-        (TransactionOutcome.FAILED_ROLLED_BACK, "files were restored"),
-        (TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE, "rollback is incomplete"),
+        (TransactionOutcome.FAILED_ROLLED_BACK, "已盡力回復檔案"),
+        (TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE, "回復不完整"),
     ],
 )
 def test_failure_result_is_surfaced_and_rescanned(
@@ -322,7 +322,7 @@ def test_invalid_preflight_shows_structured_result_and_rescans(qtbot, tmp_path: 
     assert operations.execution_requests == []
     assert controller.busy_task is BusyTask.SCANNING
     assert len(scans.requests) == 1
-    assert "Preflight rejected" in window.batch_message_label.text()
+    assert "執行前檢查未通過" in window.batch_message_label.text()
 
 
 def test_incomplete_rollback_details_include_unresolved_location(tmp_path: Path) -> None:
@@ -331,9 +331,9 @@ def test_incomplete_rollback_details_include_unresolved_location(tmp_path: Path)
 
     details = execution_failure_details(result)
 
-    assert f"Source: {plan.items[0].source_path}" in details
-    assert f"Destination: {plan.items[0].destination_path}" in details
-    assert "Final: temporary" in details
+    assert f"來源：{plan.items[0].source_path}" in details
+    assert f"目標：{plan.items[0].destination_path}" in details
+    assert "最終位置：暫存位置" in details
     assert ".music-renamer-test.tmp" in details
     assert "simulated failure" in details
 
@@ -344,7 +344,7 @@ def test_rolled_back_failure_details_preserve_core_error(tmp_path: Path) -> None
 
     details = execution_failure_details(result)
 
-    assert "Final: source" in details
+    assert "最終位置：來源位置" in details
     assert "simulated failure" in details
 
 

@@ -14,7 +14,7 @@ def test_window_can_instantiate_with_safe_defaults(qtbot) -> None:
     qtbot.addWidget(window)
 
     assert window.template_edit.text() == DEFAULT_TEMPLATE
-    assert window.summary_label.text() == "No preview"
+    assert window.summary_label.text() == "尚無預覽"
     assert not window.rename_button.isEnabled()
     assert not window.undo_button.isEnabled()
     assert not window.scan_button.isEnabled()
@@ -74,6 +74,6 @@ def test_scan_button_previews_empty_folder(qtbot, tmp_path: Path) -> None:
 
     qtbot.waitUntil(lambda: controller.active_plan is not None)
     assert controller.active_plan.items == ()
-    assert window.summary_label.text().startswith("0 files")
-    assert window.batch_message_label.text() == "No supported .opus or .m4a files found."
+    assert window.summary_label.text().startswith("共 0 個檔案")
+    assert window.batch_message_label.text() == "找不到支援的 .opus 或 .m4a 檔案。"
     assert not window.rename_button.isEnabled()

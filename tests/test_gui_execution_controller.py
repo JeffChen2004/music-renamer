@@ -142,7 +142,7 @@ def test_invalid_preflight_invalidates_plan_and_requires_refresh(tmp_path: Path)
     assert controller.active_plan is None
     assert controller.input_revision == revision + 1
     assert controller.busy_task is BusyTask.NONE
-    assert "Source changed" in controller.batch_message
+    assert "來源檔案大小已變更" in controller.batch_message
 
 
 def test_stale_preflight_is_discarded_without_confirmation(tmp_path: Path) -> None:
@@ -154,7 +154,7 @@ def test_stale_preflight_is_discarded_without_confirmation(tmp_path: Path) -> No
     assert controller.finish_preflight(_preflight_result(request)) is PreflightDisposition.STALE
     assert controller.active_plan is None
     assert controller.latest_preflight is None
-    assert controller.batch_message == "No preview"
+    assert controller.batch_message == "尚無預覽"
     assert controller.busy_task is BusyTask.NONE
 
 
@@ -199,10 +199,10 @@ def test_previous_undo_slot_cleared_only_when_execution_really_starts(tmp_path: 
 @pytest.mark.parametrize(
     ("outcome", "undoable", "message"),
     [
-        (TransactionOutcome.SUCCEEDED, True, "Renamed 1 files successfully."),
-        (TransactionOutcome.PREFLIGHT_REJECTED, False, "filesystem changed"),
-        (TransactionOutcome.FAILED_ROLLED_BACK, False, "files were restored"),
-        (TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE, False, "rollback is incomplete"),
+        (TransactionOutcome.SUCCEEDED, True, "已成功重新命名 1 個檔案。"),
+        (TransactionOutcome.PREFLIGHT_REJECTED, False, "檔案系統在執行前發生變更"),
+        (TransactionOutcome.FAILED_ROLLED_BACK, False, "已盡力回復檔案"),
+        (TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE, False, "回復不完整"),
     ],
 )
 def test_execution_result_mapping_and_fresh_preview_lifecycle(

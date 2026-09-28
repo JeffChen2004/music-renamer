@@ -8,6 +8,7 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QDialog,
     QFileDialog,
     QHeaderView,
     QHBoxLayout,
@@ -22,9 +23,11 @@ from PySide6.QtWidgets import (
 
 from music_renamer_core import RenameStatus, TransactionOutcome, UndoOutcome
 
+from .alias_editor import ArtistAliasDialog
 from .controller import ApplicationController, BusyTask, PreflightDisposition
 from .dialogs import DialogService, QtDialogService
 from .format_editor import FilenameFormatEditor
+from .settings import ArtistAliasSettingsWriter
 from .table_model import PreviewTableModel
 from .workers import (
     ExecutionWorkerResult,
@@ -48,6 +51,7 @@ class MainWindow(QMainWindow):
         scan_runner: ScanRunner | None = None,
         operation_runner: OperationRunner | None = None,
         dialog_service: DialogService | None = None,
+        alias_settings: ArtistAliasSettingsWriter | None = None,
     ) -> None:
         super().__init__()
         self.controller = controller
@@ -56,18 +60,20 @@ class MainWindow(QMainWindow):
             undo_executor=controller.undo_executor
         )
         self.dialog_service = dialog_service or QtDialogService()
-        self.setWindowTitle("Music Renamer")
+        self.alias_settings = alias_settings
+        self.setWindowTitle("Music Renamer 音樂檔名整理工具")
         self.resize(900, 720)
 
         self.folder_path_edit = QLineEdit()
         self.folder_path_edit.setReadOnly(True)
-        self.folder_path_edit.setPlaceholderText("Select a folder containing audio files")
-        self.browse_button = QPushButton("Browse…")
+        self.folder_path_edit.setPlaceholderText("選擇包含音訊檔案的資料夾")
+        self.browse_button = QPushButton("瀏覽…")
 
         self.format_editor = FilenameFormatEditor()
         self.template_edit = self.format_editor.template_edit
         self.template_validation_label = self.format_editor.validation_label
-        self.scan_button = QPushButton("Scan / Refresh Preview")
+        self.scan_button = QPushButton("掃描 / 重新整理預覽")
+        self.alias_button = QPushButton("藝人別名…")
 
         self.preview_model = PreviewTableModel()
         self.preview_table = QTableView()
@@ -81,24 +87,25 @@ class MainWindow(QMainWindow):
 
         self.summary_label = QLabel()
         self.batch_message_label = QLabel()
-        self.rename_button = QPushButton("Rename")
-        self.undo_button = QPushButton("Undo")
+        self.rename_button = QPushButton("重新命名")
+        self.undo_button = QPushButton("復原")
 
         central = QWidget()
         root_layout = QVBoxLayout(central)
 
         folder_layout = QHBoxLayout()
-        folder_layout.addWidget(QLabel("Folder:"))
+        folder_layout.addWidget(QLabel("資料夾："))
         folder_layout.addWidget(self.folder_path_edit, stretch=1)
         folder_layout.addWidget(self.browse_button)
         root_layout.addLayout(folder_layout)
 
         template_layout = QHBoxLayout()
         template_layout.addWidget(self.format_editor, stretch=1)
-        template_layout.addWidget(
-            self.scan_button,
-            alignment=Qt.AlignmentFlag.AlignTop,
-        )
+        template_actions = QVBoxLayout()
+        template_actions.addWidget(self.scan_button)
+        template_actions.addWidget(self.alias_button)
+        template_actions.addStretch(1)
+        template_layout.addLayout(template_actions)
         root_layout.addLayout(template_layout)
 
         root_layout.addWidget(self.preview_table, stretch=1)
@@ -116,6 +123,7 @@ class MainWindow(QMainWindow):
         self.browse_button.clicked.connect(self._browse_folder)
         self.template_edit.textChanged.connect(self._template_changed)
         self.scan_button.clicked.connect(self._preview_requested)
+        self.alias_button.clicked.connect(self._artist_aliases_requested)
         self.rename_button.clicked.connect(self._rename_requested)
         self.undo_button.clicked.connect(self._undo_requested)
         self.render_state()
@@ -136,11 +144,22 @@ class MainWindow(QMainWindow):
         self.scan_button.setEnabled(ui_state.scan_enabled)
         self.rename_button.setEnabled(ui_state.rename_enabled)
         self.undo_button.setEnabled(ui_state.undo_enabled)
+        self.alias_button.setEnabled(
+            ui_state.alias_editor_enabled and self.alias_settings is not None
+        )
+        self.alias_button.setToolTip(
+            ""
+            if self.alias_settings is not None
+            else "藝人別名設定目前無法使用。"
+        )
         self.format_editor.set_editor_enabled(ui_state.template_enabled)
         self.format_editor.set_validation(self.controller.template_validation)
         self.preview_model.set_plan(self.controller.active_plan)
         self.summary_label.setText(self.controller.preview_summary)
         self.batch_message_label.setText(self.controller.batch_message)
+        self.batch_message_label.setToolTip(
+            self.controller.settings_warning_details or ""
+        )
         self.statusBar().showMessage(ui_state.busy_message)
 
     def _browse_folder(self) -> None:
@@ -151,7 +170,7 @@ class MainWindow(QMainWindow):
         )
         selected = QFileDialog.getExistingDirectory(
             self,
-            "Select music folder",
+            "選擇音樂資料夾",
             initial,
         )
         if not selected:
@@ -165,6 +184,25 @@ class MainWindow(QMainWindow):
 
     def _preview_requested(self) -> None:
         self._start_scan()
+
+    def _artist_aliases_requested(self) -> None:
+        if self.alias_settings is None:
+            return
+        dialog = ArtistAliasDialog(
+            self.controller.artist_alias_rules,
+            self.alias_settings,
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if dialog.saved_rules is None:
+            return
+        had_warning = self.controller.settings_warning_details is not None
+        changed = self.controller.set_artist_alias_rules(dialog.saved_rules)
+        self.controller.clear_settings_warning()
+        if not changed and had_warning:
+            self.controller.batch_message = "藝人別名已儲存。"
+        self.render_state()
 
     def _start_scan(self, *, preserve_message: bool = False) -> None:
         request = self.controller.begin_scan(preserve_message=preserve_message)
@@ -303,3 +341,4 @@ class MainWindow(QMainWindow):
             )
             return
         super().closeEvent(event)
+    QDialog,

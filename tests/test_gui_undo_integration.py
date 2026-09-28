@@ -184,7 +184,7 @@ def test_external_change_rejects_undo_and_preserves_retry_slot(
     assert worker_result.undo_result.outcome is UndoOutcome.PREFLIGHT_REJECTED
     assert controller.finish_undo(worker_result)
     assert controller.undoable_execution is execution
-    assert "renamed files have changed" in controller.batch_message
+    assert "已重新命名的檔案發生變更" in controller.batch_message
     _refresh(controller)
     assert controller.derive_ui_state().undo_enabled
     if interference == "modified":

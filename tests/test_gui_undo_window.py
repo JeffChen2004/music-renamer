@@ -159,7 +159,7 @@ def test_successful_undo_clears_button_and_refreshes_preview(qtbot, tmp_path: Pa
     assert controller.undoable_execution is None
     assert controller.busy_task is BusyTask.SCANNING
     assert len(scans.requests) == 1
-    assert "Undo completed successfully" in window.batch_message_label.text()
+    assert "復原已成功完成" in window.batch_message_label.text()
     scans.finish_empty()
     assert not window.undo_button.isEnabled()
     qtbot.mouseClick(window.undo_button, Qt.MouseButton.LeftButton)
@@ -169,9 +169,9 @@ def test_successful_undo_clears_button_and_refreshes_preview(qtbot, tmp_path: Pa
 @pytest.mark.parametrize(
     ("outcome", "slot_preserved", "message"),
     [
-        (UndoOutcome.PREFLIGHT_REJECTED, True, "renamed files have changed"),
-        (UndoOutcome.FAILED_RESTORED, True, "renamed state was restored"),
-        (UndoOutcome.FAILED_RESTORE_INCOMPLETE, False, "recovery is incomplete"),
+        (UndoOutcome.PREFLIGHT_REJECTED, True, "已重新命名的檔案發生變更"),
+        (UndoOutcome.FAILED_RESTORED, True, "已恢復為重新命名後的狀態"),
+        (UndoOutcome.FAILED_RESTORE_INCOMPLETE, False, "復原補償不完整"),
     ],
 )
 def test_undo_failure_dialog_slot_and_refresh_mapping(
@@ -226,8 +226,8 @@ def test_incomplete_undo_details_include_errors_and_unknown_location(
 
     details = undo_failure_details(result)
 
-    assert f"Original source: {operation.source_path}" in details
-    assert f"Renamed destination: {operation.destination_path}" in details
-    assert "Unknown — inspect manually" in details
-    assert "Undo error: Could not restore original" in details
-    assert "Compensation error: Could not restore renamed state" in details
+    assert f"原始來源：{operation.source_path}" in details
+    assert f"重新命名後目標：{operation.destination_path}" in details
+    assert "未知 — 請手動檢查" in details
+    assert "復原錯誤：Could not restore original" in details
+    assert "補償操作錯誤：Could not restore renamed state" in details

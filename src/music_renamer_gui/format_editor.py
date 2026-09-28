@@ -31,33 +31,33 @@ COMMON_TEMPLATE_FIELDS = (
 )
 
 FIELD_LABELS = {
-    "artist": "Artist",
-    "title": "Title",
-    "album": "Album",
-    "track_number": "Track number",
-    "date": "Date",
+    "artist": "藝人",
+    "title": "標題",
+    "album": "專輯",
+    "track_number": "曲目編號",
+    "date": "日期",
     "youtube_id": "YouTube ID",
-    "source_url": "Source URL",
-    "playlist_title": "Playlist title",
-    "playlist_index": "Playlist index",
-    "playlist_id": "Playlist ID",
-    "source_format_id": "Source format ID",
-    "source_codec": "Source codec",
-    "source_abr": "Source ABR",
-    "source_client": "Source client",
-    "source_quality": "Source quality",
-    "download_date": "Download date",
+    "source_url": "來源網址",
+    "playlist_title": "播放清單標題",
+    "playlist_index": "播放清單序號",
+    "playlist_id": "播放清單 ID",
+    "source_format_id": "來源格式 ID",
+    "source_codec": "來源編碼",
+    "source_abr": "來源位元率",
+    "source_client": "來源用戶端",
+    "source_quality": "來源品質",
+    "download_date": "下載日期",
 }
 
 _ISSUE_MESSAGES = {
-    "empty_template": "Enter a filename format.",
-    "no_placeholder": "Add at least one metadata field.",
-    "unknown_placeholder": "Unknown field in format.",
-    "malformed_template": "Malformed template.",
-    "unsupported_format_spec": "Format specifications are not supported.",
-    "unsupported_conversion": "Field conversions are not supported.",
-    "unsupported_attribute_access": "Field attribute access is not supported.",
-    "unsupported_index_access": "Field index access is not supported.",
+    "empty_template": "請輸入檔名格式。",
+    "no_placeholder": "請加入至少一個中繼資料欄位。",
+    "unknown_placeholder": "格式中含有未知欄位。",
+    "malformed_template": "格式語法不正確。",
+    "unsupported_format_spec": "不支援格式規格。",
+    "unsupported_conversion": "不支援欄位轉換。",
+    "unsupported_attribute_access": "不支援欄位屬性存取。",
+    "unsupported_index_access": "不支援欄位索引存取。",
 }
 
 
@@ -67,7 +67,7 @@ class FilenameFormatEditor(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.template_edit = QLineEdit()
-        self.template_edit.setPlaceholderText("Filename format")
+        self.template_edit.setPlaceholderText("檔名格式")
         self.validation_label = QLabel()
         self.field_buttons: dict[str, QPushButton] = {}
 
@@ -75,12 +75,12 @@ class FilenameFormatEditor(QWidget):
         root_layout.setContentsMargins(0, 0, 0, 0)
 
         input_layout = QHBoxLayout()
-        input_layout.addWidget(QLabel("Filename format:"))
+        input_layout.addWidget(QLabel("檔名格式："))
         input_layout.addWidget(self.template_edit, stretch=1)
         root_layout.addLayout(input_layout)
         root_layout.addWidget(self.validation_label)
 
-        root_layout.addWidget(QLabel("Available fields:"))
+        root_layout.addWidget(QLabel("可用欄位："))
         common_layout = QGridLayout()
         self._add_field_buttons(
             common_layout,
@@ -92,7 +92,7 @@ class FilenameFormatEditor(QWidget):
         )
         root_layout.addLayout(common_layout)
 
-        self.more_fields_button = QPushButton("More fields…")
+        self.more_fields_button = QPushButton("更多欄位…")
         self.more_fields_button.setCheckable(True)
         root_layout.addWidget(self.more_fields_button)
 
@@ -112,8 +112,8 @@ class FilenameFormatEditor(QWidget):
         root_layout.addWidget(self.more_fields_widget)
 
         self.help_label = QLabel(
-            "Original .opus / .m4a extension is preserved automatically.\n"
-            "Examples: {artist} - {title}  ·  【{artist}】 {title}  ·  "
+            "原始 .opus / .m4a 副檔名會自動保留。\n"
+            "範例：{artist} - {title}  ·  【{artist}】 {title}  ·  "
             "{track_number}. 【{artist}】 {title}"
         )
         self.help_label.setWordWrap(True)
@@ -141,16 +141,17 @@ class FilenameFormatEditor(QWidget):
 
     def set_validation(self, validation: TemplateValidationResult) -> None:
         if validation.is_valid:
-            self.validation_label.setText("Valid format")
+            self.validation_label.setText("格式有效")
             self.validation_label.setToolTip("")
             return
         issue = validation.issues[0]
         self.validation_label.setText(
-            _ISSUE_MESSAGES.get(issue.code, "Invalid filename format.")
+            _ISSUE_MESSAGES.get(issue.code, "檔名格式無效。")
         )
         self.validation_label.setToolTip(
             "\n".join(
-                f"{item.code}: {item.message}" for item in validation.issues
+                f"{item.code}: {_ISSUE_MESSAGES.get(item.code, item.message)}"
+                for item in validation.issues
             )
         )
 

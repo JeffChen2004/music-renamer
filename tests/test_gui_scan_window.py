@@ -65,9 +65,9 @@ def test_scan_click_busy_and_completed_plan_updates_table(qtbot, tmp_path: Path)
     runner.finish(_plan(tmp_path, RenameStatus.READY, RenameStatus.WARNING))
     assert controller.busy_task is BusyTask.NONE
     assert window.preview_model.rowCount() == 2
-    assert window.preview_model.index(0, 4).data() == "Ready"
+    assert window.preview_model.index(0, 4).data() == "就緒"
     assert window.rename_button.isEnabled()
-    assert window.summary_label.text().startswith("2 files · 1 ready · 1 warnings")
+    assert window.summary_label.text().startswith("共 2 個檔案 · 1 個就緒 · 1 個警告")
 
 
 def test_template_edit_and_folder_change_clear_table(qtbot, tmp_path: Path) -> None:
@@ -82,7 +82,7 @@ def test_template_edit_and_folder_change_clear_table(qtbot, tmp_path: Path) -> N
 
     window.template_edit.setText("{title}")
     assert window.preview_model.rowCount() == 0
-    assert window.summary_label.text() == "No preview"
+    assert window.summary_label.text() == "尚無預覽"
     assert not window.rename_button.isEnabled()
 
     qtbot.mouseClick(window.scan_button, Qt.MouseButton.LeftButton)
@@ -106,8 +106,8 @@ def test_worker_error_and_stale_result_do_not_display_old_plan(qtbot, tmp_path: 
 
     runner.finish(_plan(tmp_path, RenameStatus.READY))
     assert window.preview_model.rowCount() == 0
-    assert window.summary_label.text() == "No preview"
-    assert window.batch_message_label.text() == "No preview"
+    assert window.summary_label.text() == "尚無預覽"
+    assert window.batch_message_label.text() == "尚無預覽"
     assert not window.rename_button.isEnabled()
 
 
@@ -128,7 +128,7 @@ def test_runner_submission_failure_restores_idle_and_shows_batch_error(
     assert controller.busy_task is BusyTask.NONE
     assert controller.active_plan is None
     assert window.preview_model.rowCount() == 0
-    assert window.batch_message_label.text() == "Scan failed: Worker unavailable"
+    assert window.batch_message_label.text() == "掃描失敗：Worker unavailable"
     assert not window.rename_button.isEnabled()
 
 

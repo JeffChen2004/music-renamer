@@ -14,6 +14,7 @@ from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication
 
 from music_renamer_core import (
+    ArtistAliasRule,
     ExecutionResult,
     MutagenMetadataReader,
     RenamePlan,
@@ -25,6 +26,7 @@ from music_renamer_core import (
 )
 from music_renamer_gui.controller import ApplicationController
 from music_renamer_gui.table_model import PreviewTableModel
+from music_renamer_gui.settings import ArtistAliasSettingsStore
 from music_renamer_gui.workers import (
     ExecutionRequest,
     PreflightRequest,
@@ -227,7 +229,7 @@ def test_real_sample_copy_discovery_planner_controller_preview(
     )
     assert item.destination_path is not None
     assert model.index(0, 1).data() == item.destination_path.name
-    assert model.index(0, 4).data() == "Ready"
+    assert model.index(0, 4).data() == "就緒"
     assert model.index(0, 5).data() == ""
     assert copied.exists()
     assert hashlib.sha256(copied.read_bytes()).hexdigest() == copied_hash == original_hash
@@ -236,3 +238,70 @@ def test_real_sample_copy_discovery_planner_controller_preview(
     assert MutagenMetadataReader().read(original) == original_metadata
     assert _embedded_cover(copied) == original_cover
     assert _embedded_cover(original) == original_cover
+
+
+@pytest.mark.parametrize("suffix", [".opus", ".m4a"])
+def test_alias_snapshot_drives_worker_core_plan_and_preview(
+    tmp_path: Path, suffix: str, monkeypatch
+) -> None:
+    original = _real_sample(suffix)
+    copied = tmp_path / f"source{suffix}"
+    shutil.copy2(original, copied)
+    rules = (ArtistAliasRule("Frédéric Chopin", "Fryderyk Chopin"),)
+    settings_load_called = False
+
+    def fail_if_worker_loads_settings(self):
+        nonlocal settings_load_called
+        settings_load_called = True
+        raise AssertionError("worker must not read settings")
+
+    monkeypatch.setattr(ArtistAliasSettingsStore, "load", fail_if_worker_loads_settings)
+    controller = ApplicationController(artist_alias_rules=rules)
+    controller.select_folder(tmp_path)
+    controller.set_template_text("【{artist}】 {title}")
+    request = controller.begin_scan()
+    assert request is not None
+    assert request.artist_alias_rules == rules
+
+    result = plan_folder(request)
+    assert result.failure is None
+    assert controller.finish_scan(result)
+    model = PreviewTableModel()
+    model.set_plan(controller.active_plan)
+    item = model.item_at(0)
+
+    assert not settings_load_called
+    assert item.status is RenameStatus.READY
+    assert item.metadata is not None
+    assert item.metadata.artist == "Frédéric Chopin"
+    assert item.effective_metadata is not None
+    assert item.effective_metadata.artist == "Fryderyk Chopin"
+    assert item.destination_path is not None
+    assert model.index(0, 1).data() == item.destination_path.name
+    assert model.index(0, 1).data() == (
+        "【Fryderyk Chopin】 Nocturne No. 2 in E flat Major, Op. 9,2" + suffix
+    )
+    assert model.index(0, 2).data() == "Fryderyk Chopin"
+    assert model.index(0, 4).data() == "就緒"
+    assert controller.derive_ui_state().rename_enabled
+
+
+def test_invalid_direct_worker_alias_snapshot_is_a_structured_failure(
+    tmp_path: Path,
+) -> None:
+    request = ScanRequest(
+        1,
+        0,
+        tmp_path,
+        "{artist} - {title}",
+        (
+            ArtistAliasRule("A", "B"),
+            ArtistAliasRule("B", "A"),
+        ),
+    )
+
+    result = plan_folder(request)
+
+    assert result.plan is None
+    assert result.failure is not None
+    assert result.failure.kind == "ArtistAliasRuleSetError"

@@ -56,8 +56,8 @@ def test_valid_result_sets_plan_revision_summary_and_rename_policy(tmp_path: Pat
     assert controller.plan_revision == request.revision
     assert controller.busy_task is BusyTask.NONE
     assert controller.derive_ui_state().rename_enabled
-    assert controller.preview_summary == "3 files · 1 ready · 1 warnings · 0 error · 1 unchanged"
-    assert controller.batch_message == "Preview ready."
+    assert controller.preview_summary == "共 3 個檔案 · 1 個就緒 · 1 個警告 · 0 個錯誤 · 1 個不變"
+    assert controller.batch_message == "預覽已就緒。"
 
 
 def test_stale_result_is_discarded_without_overwriting_new_message(tmp_path: Path) -> None:
@@ -71,7 +71,7 @@ def test_stale_result_is_discarded_without_overwriting_new_message(tmp_path: Pat
     assert controller.busy_task is BusyTask.NONE
     assert controller.active_plan is None
     assert controller.plan_revision is None
-    assert controller.batch_message == "No preview"
+    assert controller.batch_message == "尚無預覽"
     assert not controller.derive_ui_state().rename_enabled
 
 
@@ -84,7 +84,7 @@ def test_folder_change_invalidates_result_and_undo_scope(tmp_path: Path) -> None
 
     assert not controller.finish_scan(_result(request, _plan(tmp_path, RenameStatus.READY)))
     assert controller.active_plan is None
-    assert controller.preview_summary == "No preview"
+    assert controller.preview_summary == "尚無預覽"
 
 
 def test_old_completion_cannot_clear_newer_busy_task(tmp_path: Path) -> None:
@@ -120,7 +120,7 @@ def test_empty_result_and_failure_never_enable_rename(tmp_path: Path) -> None:
     assert request is not None
     assert controller.finish_scan(_result(request, _plan(tmp_path)))
     assert controller.active_plan is not None
-    assert controller.batch_message == "No supported .opus or .m4a files found."
+    assert controller.batch_message == "找不到支援的 .opus 或 .m4a 檔案。"
     assert not controller.derive_ui_state().rename_enabled
 
     request = controller.begin_scan()
@@ -129,7 +129,7 @@ def test_empty_result_and_failure_never_enable_rename(tmp_path: Path) -> None:
         ScanResult(request.task_id, request.revision, failure=ScanFailure("OSError", "access denied"))
     )
     assert controller.active_plan is None
-    assert controller.batch_message == "Scan failed: access denied"
+    assert controller.batch_message == "掃描失敗：access denied"
     assert controller.busy_task is BusyTask.NONE
     assert not controller.derive_ui_state().rename_enabled
 
@@ -157,14 +157,14 @@ def test_template_and_folder_change_clear_existing_preview(tmp_path: Path) -> No
 
     controller.set_template_text("{title}")
     assert controller.active_plan is None
-    assert controller.preview_summary == "No preview"
+    assert controller.preview_summary == "尚無預覽"
 
     request = controller.begin_scan()
     assert request is not None
     controller.finish_scan(_result(request, _plan(tmp_path, RenameStatus.READY)))
     controller.select_folder(tmp_path / "other")
     assert controller.active_plan is None
-    assert controller.preview_summary == "No preview"
+    assert controller.preview_summary == "尚無預覽"
 
 
 def test_invalid_template_revision_rejects_stale_scan_result(tmp_path: Path) -> None:
@@ -180,6 +180,6 @@ def test_invalid_template_revision_rejects_stale_scan_result(tmp_path: Path) -> 
         _result(request, _plan(tmp_path, RenameStatus.READY))
     )
     assert controller.active_plan is None
-    assert controller.preview_summary == "No preview"
+    assert controller.preview_summary == "尚無預覽"
     assert not controller.derive_ui_state().scan_enabled
     assert not controller.derive_ui_state().rename_enabled

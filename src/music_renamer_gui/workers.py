@@ -11,7 +11,10 @@ from uuid import UUID
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 
 from music_renamer_core import (
+    ArtistAliasNormalizer,
+    ArtistAliasRule,
     ExecutionResult,
+    MetadataNormalizationPipeline,
     PreflightResult,
     RenameExecutor,
     RenamePlan,
@@ -30,6 +33,7 @@ class ScanRequest:
     revision: int
     folder: Path
     template_text: str
+    artist_alias_rules: tuple[ArtistAliasRule, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +108,13 @@ def plan_folder(request: ScanRequest) -> ScanResult:
 
     try:
         candidates = discover_candidates(request.folder)
-        plan = RenamePlanner(request.template_text).plan(candidates)
+        normalizer = MetadataNormalizationPipeline(
+            (ArtistAliasNormalizer(request.artist_alias_rules),)
+        )
+        plan = RenamePlanner(
+            request.template_text,
+            normalizer=normalizer,
+        ).plan(candidates)
         return ScanResult(request.task_id, request.revision, candidates, plan)
     except Exception as exc:
         traceback.print_exc()
@@ -241,7 +251,7 @@ class ThreadPoolScanRunner:
 
     def submit(self, request: ScanRequest, on_result: Callable[[ScanResult], None]) -> None:
         if self._active is not None:
-            raise RuntimeError("A scan is already in progress")
+            raise RuntimeError("已有掃描正在進行")
         worker = _ScanRunnable(request)
         self._active = worker
 
@@ -292,7 +302,7 @@ class ThreadPoolOperationRunner:
 
     def _submit(self, operation: Callable[[], object], on_result: Callable) -> None:
         if self._active is not None:
-            raise RuntimeError("A filesystem operation is already in progress")
+            raise RuntimeError("已有檔案系統操作正在進行")
         worker = _OperationRunnable(operation)
         self._active = worker
 
@@ -306,3 +316,4 @@ class ThreadPoolOperationRunner:
         except Exception:
             self._active = None
             raise
+    MetadataNormalizationPipeline,

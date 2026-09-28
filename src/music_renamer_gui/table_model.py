@@ -6,14 +6,16 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 
 from music_renamer_core import RenamePlan, RenamePlanItem, RenameStatus
 
+from .controller import validation_issue_text, warning_text
+
 
 class PreviewTableModel(QAbstractTableModel):
-    HEADERS = ("Original filename", "New filename", "Artist", "Title", "Status", "Reason")
+    HEADERS = ("原始檔名", "新檔名", "藝人", "標題", "狀態", "原因")
     STATUS_TEXT = {
-        RenameStatus.READY: "Ready",
-        RenameStatus.WARNING: "Warning",
-        RenameStatus.ERROR: "Error",
-        RenameStatus.UNCHANGED: "Unchanged",
+        RenameStatus.READY: "就緒",
+        RenameStatus.WARNING: "警告",
+        RenameStatus.ERROR: "錯誤",
+        RenameStatus.UNCHANGED: "不變",
     }
 
     def __init__(self) -> None:
@@ -58,6 +60,22 @@ class PreviewTableModel(QAbstractTableModel):
                 return str(item.source_path)
             if column == 1 and item.destination_path is not None:
                 return str(item.destination_path)
+            if column == 2:
+                transformation = next(
+                    (
+                        entry
+                        for entry in item.transformations
+                        if entry.field == "artist"
+                        and entry.kind == "artist_alias"
+                    ),
+                    None,
+                )
+                if transformation is not None:
+                    return (
+                        f"原始藝人：{transformation.before or '—'}\n"
+                        f"套用後藝人：{transformation.after or '—'}\n"
+                        "規則：藝人別名"
+                    )
             if column == 5:
                 return self._reason(item, detailed=True)
             return None
@@ -68,21 +86,34 @@ class PreviewTableModel(QAbstractTableModel):
         if column == 1:
             return item.destination_path.name if item.destination_path else "—"
         if column == 2:
-            return item.metadata.artist if item.metadata and item.metadata.artist else "—"
+            metadata = item.effective_metadata
+            return metadata.artist if metadata and metadata.artist else "—"
         if column == 3:
-            return item.metadata.title if item.metadata and item.metadata.title else "—"
+            metadata = item.effective_metadata
+            return metadata.title if metadata and metadata.title else "—"
         if column == 4:
             return self.STATUS_TEXT[item.status]
         return self._reason(item, detailed=False)
 
     @staticmethod
     def _reason(item: RenamePlanItem, *, detailed: bool) -> str:
-        messages = list(dict.fromkeys((*item.errors, *item.warnings, *(issue.message for issue in item.issues))))
+        issue_messages = {
+            issue.message: validation_issue_text(issue) for issue in item.issues
+        }
+        messages = list(
+            dict.fromkeys(
+                (
+                    *(issue_messages.get(message, message) for message in item.errors),
+                    *(warning_text(message) for message in item.warnings),
+                    *(validation_issue_text(issue) for issue in item.issues),
+                )
+            )
+        )
         if not detailed:
             return "; ".join(messages)
         details = [*messages]
         details.extend(
-            f"{issue.code}: {issue.message}"
+            f"{issue.code}: {validation_issue_text(issue)}"
             + (f" ({issue.path})" if issue.path is not None else "")
             for issue in item.issues
         )
