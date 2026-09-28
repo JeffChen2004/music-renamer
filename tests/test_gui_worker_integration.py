@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import shutil
 from datetime import datetime, timezone
@@ -7,11 +8,14 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from mutagen.mp4 import MP4
+from mutagen.oggopus import OggOpus
 from PySide6.QtCore import QThread
 from PySide6.QtWidgets import QApplication
 
 from music_renamer_core import (
     ExecutionResult,
+    MutagenMetadataReader,
     RenamePlan,
     RenameStatus,
     TransactionOutcome,
@@ -177,17 +181,27 @@ def _real_sample(suffix: str) -> Path:
     return matches[0]
 
 
+def _embedded_cover(path: Path) -> bytes:
+    if path.suffix.lower() == ".opus":
+        return base64.b64decode(OggOpus(path).tags["METADATA_BLOCK_PICTURE"][0])
+    return bytes(MP4(path).tags["covr"][0])
+
+
 @pytest.mark.parametrize("suffix", [".opus", ".m4a"])
 def test_real_sample_copy_discovery_planner_controller_preview(
     tmp_path: Path, suffix: str
 ) -> None:
     original = _real_sample(suffix)
     original_hash = hashlib.sha256(original.read_bytes()).hexdigest()
+    original_metadata = MutagenMetadataReader().read(original)
+    original_cover = _embedded_cover(original)
     copied = tmp_path / f"source{suffix}"
     shutil.copy2(original, copied)
     copied_hash = hashlib.sha256(copied.read_bytes()).hexdigest()
     controller = ApplicationController()
     controller.select_folder(tmp_path)
+    controller.set_template_text("【{artist}】 {title}")
+    assert controller.template_validation.is_valid
     request = controller.begin_scan()
     assert request is not None
 
@@ -209,8 +223,16 @@ def test_real_sample_copy_discovery_planner_controller_preview(
     assert item.metadata.title == "Nocturne No. 2 in E flat Major, Op. 9,2"
     assert model.index(0, 0).data() == f"source{suffix}"
     assert model.index(0, 1).data() == (
-        "Frédéric Chopin - Nocturne No. 2 in E flat Major, Op. 9,2" + suffix
+        "【Frédéric Chopin】 Nocturne No. 2 in E flat Major, Op. 9,2" + suffix
     )
+    assert item.destination_path is not None
+    assert model.index(0, 1).data() == item.destination_path.name
+    assert model.index(0, 4).data() == "Ready"
+    assert model.index(0, 5).data() == ""
     assert copied.exists()
     assert hashlib.sha256(copied.read_bytes()).hexdigest() == copied_hash == original_hash
     assert hashlib.sha256(original.read_bytes()).hexdigest() == original_hash
+    assert MutagenMetadataReader().read(copied) == original_metadata
+    assert MutagenMetadataReader().read(original) == original_metadata
+    assert _embedded_cover(copied) == original_cover
+    assert _embedded_cover(original) == original_cover
