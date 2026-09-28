@@ -18,6 +18,7 @@ from .metadata import MetadataReadError, MutagenMetadataReader
 from .models import (
     DependencyKind,
     FileIdentitySnapshot,
+    MetadataResolution,
     RenameDependency,
     RenamePlan,
     RenamePlanItem,
@@ -25,6 +26,7 @@ from .models import (
     TrackMetadata,
     ValidationIssue,
 )
+from .normalization import IdentityMetadataNormalizer, MetadataNormalizer
 from .pathing import (
     absolute_path,
     exact_path_key,
@@ -45,9 +47,11 @@ class RenamePlanner:
         template: str = "{artist} - {title}",
         *,
         reader: MetadataReader | None = None,
+        normalizer: MetadataNormalizer | None = None,
     ) -> None:
         self.template = FilenameTemplate(template)
         self.reader = reader or MutagenMetadataReader()
+        self.normalizer = normalizer or IdentityMetadataNormalizer()
 
     def plan(self, paths: Sequence[str | Path]) -> RenamePlan:
         items = [self._plan_one(absolute_path(path)) for path in paths]
@@ -103,7 +107,23 @@ class RenamePlanner:
             )
 
         try:
-            rendered_stem = self.template.render(metadata)
+            resolution = self.normalizer.resolve(metadata)
+            if resolution.raw_metadata is not metadata:
+                raise ValueError(
+                    "Metadata normalizer did not preserve the reader metadata as raw"
+                )
+        except ValueError as exc:
+            return self._error_item(
+                source,
+                "metadata_normalization_failed",
+                str(exc),
+                source,
+                metadata=metadata,
+                source_identity=identity_after,
+            )
+
+        try:
+            rendered_stem = self.template.render(resolution.effective_metadata)
             sanitized_stem = sanitize_windows_stem(rendered_stem)
         except (TemplateError, ValueError) as exc:
             return self._error_item(
@@ -113,6 +133,7 @@ class RenamePlanner:
                 source,
                 metadata=metadata,
                 source_identity=identity_after,
+                resolution=resolution,
             )
 
         destination = absolute_path(source.with_name(sanitized_stem + source.suffix))
@@ -127,6 +148,7 @@ class RenamePlanner:
                 metadata=metadata,
                 status=RenameStatus.UNCHANGED,
                 source_identity=identity_after,
+                resolution=resolution,
                 warnings=warnings,
             )
 
@@ -137,6 +159,7 @@ class RenamePlanner:
             metadata=metadata,
             status=status,
             source_identity=identity_after,
+            resolution=resolution,
             warnings=warnings,
         )
 
@@ -302,6 +325,7 @@ class RenamePlanner:
         *,
         metadata: TrackMetadata | None = None,
         source_identity: FileIdentitySnapshot | None = None,
+        resolution: MetadataResolution | None = None,
     ) -> RenamePlanItem:
         item = RenamePlanItem(
             source_path=source,
@@ -309,6 +333,7 @@ class RenamePlanner:
             metadata=metadata,
             status=RenameStatus.ERROR,
             source_identity=source_identity,
+            resolution=resolution,
         )
         return RenamePlanner._add_error(item, code, message, path)
 

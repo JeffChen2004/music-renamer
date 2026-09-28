@@ -19,6 +19,8 @@ from .models import (
     FileIdentitySnapshot,
     FinalLocation,
     ForwardState,
+    MetadataResolution,
+    MetadataTransformation,
     OperationError,
     PreflightResult,
     RenameDependency,
@@ -34,6 +36,17 @@ from .models import (
     UndoResult,
     UndoState,
     ValidationIssue,
+)
+from .normalization import (
+    ArtistAliasNormalizer,
+    ArtistAliasRule,
+    ArtistAliasRuleSetError,
+    ArtistAliasRuleValidationIssue,
+    ArtistAliasRuleValidationResult,
+    IdentityMetadataNormalizer,
+    MetadataNormalizationPipeline,
+    MetadataNormalizer,
+    validate_artist_alias_rules,
 )
 from .planner import RenamePlanner
 from .preflight import preflight
@@ -58,8 +71,13 @@ __all__ = [
     "FinalLocation",
     "FilenameTemplate",
     "ForwardState",
+    "IdentityMetadataNormalizer",
     "LocalFileSystem",
     "MetadataReadError",
+    "MetadataNormalizationPipeline",
+    "MetadataNormalizer",
+    "MetadataResolution",
+    "MetadataTransformation",
     "MissingTemplateValueError",
     "MutagenMetadataReader",
     "OperationError",
@@ -73,6 +91,11 @@ __all__ = [
     "RenameStatus",
     "RenamePhase",
     "RollbackState",
+    "ArtistAliasNormalizer",
+    "ArtistAliasRule",
+    "ArtistAliasRuleSetError",
+    "ArtistAliasRuleValidationIssue",
+    "ArtistAliasRuleValidationResult",
     "SUPPORTED_TEMPLATE_FIELDS",
     "TemplateError",
     "TemplateValidationIssue",
@@ -92,4 +115,5 @@ __all__ = [
     "preflight",
     "sanitize_windows_stem",
     "validate_filename_template",
+    "validate_artist_alias_rules",
 ]

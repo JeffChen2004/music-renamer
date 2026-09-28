@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 @dataclass(frozen=True, slots=True)
 class TrackMetadata:
-    """Normalized metadata, independent of the source audio container."""
+    """Container-normalized raw logical metadata preserving embedded values."""
 
     title: str | None = None
     artist: str | None = None
@@ -34,6 +34,26 @@ class TrackMetadata:
         """Return all current fields for template rendering."""
 
         return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataTransformation:
+    """One deterministic change between raw and effective metadata."""
+
+    field: str
+    before: str | None
+    after: str | None
+    kind: str
+    rule_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MetadataResolution:
+    """Preserve raw metadata alongside effective values and their trace."""
+
+    raw_metadata: TrackMetadata
+    effective_metadata: TrackMetadata
+    transformations: tuple[MetadataTransformation, ...] = ()
 
 
 class RenameStatus(str, Enum):
@@ -84,9 +104,31 @@ class RenamePlanItem:
     status: RenameStatus
     item_id: UUID = field(default_factory=uuid4)
     source_identity: FileIdentitySnapshot | None = None
+    resolution: MetadataResolution | None = None
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     issues: tuple[ValidationIssue, ...] = ()
+
+    def __post_init__(self) -> None:
+        if (
+            self.resolution is not None
+            and self.metadata is not self.resolution.raw_metadata
+        ):
+            raise ValueError(
+                "RenamePlanItem.metadata must be the resolution raw_metadata object"
+            )
+
+    @property
+    def effective_metadata(self) -> TrackMetadata | None:
+        if self.resolution is not None:
+            return self.resolution.effective_metadata
+        return self.metadata
+
+    @property
+    def transformations(self) -> tuple[MetadataTransformation, ...]:
+        if self.resolution is None:
+            return ()
+        return self.resolution.transformations
 
 
 @dataclass(frozen=True, slots=True)

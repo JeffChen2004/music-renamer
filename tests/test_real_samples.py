@@ -13,6 +13,8 @@ from mutagen.mp4 import MP4, MP4Cover
 from mutagen.oggopus import OggOpus
 
 from music_renamer_core import (
+    ArtistAliasNormalizer,
+    ArtistAliasRule,
     MutagenMetadataReader,
     RenameExecutor,
     RenamePlanner,
@@ -148,6 +150,36 @@ def test_real_samples_have_expected_physical_tags_and_jpeg_covers() -> None:
     )
     assert opus_picture.mime == "image/jpeg"
     assert m4a.tags["covr"][0].imageformat == MP4Cover.FORMAT_JPEG
+
+
+@pytest.mark.parametrize("format_id", ["774", "141"])
+def test_real_sample_alias_planning_preserves_embedded_content(
+    format_id: str,
+) -> None:
+    path = _sample_path(format_id)
+    expected_hash = SAMPLES[format_id]["sha256"]
+    original_metadata = MutagenMetadataReader().read(path)
+    original_cover = _cover_bytes(path, format_id)
+    normalizer = ArtistAliasNormalizer(
+        (ArtistAliasRule("Frédéric Chopin", "Fryderyk Chopin"),)
+    )
+
+    item = RenamePlanner(
+        template="【{artist}】 {title}",
+        normalizer=normalizer,
+    ).plan([path]).items[0]
+
+    assert item.status is RenameStatus.READY
+    assert item.destination_path == path.with_name(
+        f"【Fryderyk Chopin】 {TITLE}{path.suffix}"
+    )
+    assert item.metadata == original_metadata == _expected_metadata(format_id)
+    assert item.effective_metadata is not None
+    assert item.effective_metadata.artist == "Fryderyk Chopin"
+    assert item.transformations[0].before == "Frédéric Chopin"
+    assert _sha256(path) == expected_hash
+    assert MutagenMetadataReader().read(path) == original_metadata
+    assert _cover_bytes(path, format_id) == original_cover
 
 
 @pytest.mark.parametrize("format_id", ["774", "141"])
