@@ -26,7 +26,11 @@ from .models import (
     TrackMetadata,
     ValidationIssue,
 )
-from .normalization import IdentityMetadataNormalizer, MetadataNormalizer
+from .normalization import (
+    IdentityMetadataNormalizer,
+    MetadataNormalizationError,
+    MetadataNormalizer,
+)
 from .pathing import (
     absolute_path,
     exact_path_key,
@@ -112,6 +116,15 @@ class RenamePlanner:
                 raise ValueError(
                     "Metadata normalizer did not preserve the reader metadata as raw"
                 )
+        except MetadataNormalizationError as exc:
+            return self._error_item(
+                source,
+                exc.code,
+                str(exc),
+                source,
+                metadata=metadata,
+                source_identity=identity_after,
+            )
         except ValueError as exc:
             return self._error_item(
                 source,
