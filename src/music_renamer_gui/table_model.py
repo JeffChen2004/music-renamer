@@ -76,6 +76,8 @@ class PreviewTableModel(QAbstractTableModel):
                         f"套用後藝人：{transformation.after or '—'}\n"
                         "規則：藝人別名"
                     )
+            if column == 3:
+                return self._title_tooltip(item)
             if column == 5:
                 return self._reason(item, detailed=True)
             return None
@@ -94,6 +96,49 @@ class PreviewTableModel(QAbstractTableModel):
         if column == 4:
             return self.STATUS_TEXT[item.status]
         return self._reason(item, detailed=False)
+
+    @staticmethod
+    def _title_tooltip(item: RenamePlanItem) -> str | None:
+        transformations = tuple(
+            entry
+            for entry in item.transformations
+            if entry.field == "title"
+            and entry.kind in ("title_remove_prefix", "title_remove_suffix")
+        )
+        if not transformations:
+            return None
+
+        raw_metadata = (
+            item.resolution.raw_metadata
+            if item.resolution is not None
+            else item.metadata
+        )
+        effective_metadata = item.effective_metadata
+        lines = [
+            f"原始標題：{raw_metadata.title if raw_metadata and raw_metadata.title else '—'}",
+            "套用後標題："
+            + (
+                effective_metadata.title
+                if effective_metadata and effective_metadata.title
+                else "—"
+            ),
+            "已套用的標題清理：",
+        ]
+        labels = {
+            "title_remove_prefix": "移除開頭文字",
+            "title_remove_suffix": "移除結尾文字",
+        }
+        for index, transformation in enumerate(transformations, start=1):
+            rule_text = (
+                transformation.rule_key.split(":", 1)[1]
+                if transformation.rule_key
+                and ":" in transformation.rule_key
+                else "—"
+            )
+            lines.append(
+                f"{index}. {labels[transformation.kind]}：{rule_text}"
+            )
+        return "\n".join(lines)
 
     @staticmethod
     def _reason(item: RenamePlanItem, *, detailed: bool) -> str:

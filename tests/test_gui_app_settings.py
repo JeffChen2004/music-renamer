@@ -29,9 +29,16 @@ class FakeApplication:
 class CapturingWindow:
     instances = []
 
-    def __init__(self, controller, *, alias_settings) -> None:
+    def __init__(
+        self,
+        controller,
+        *,
+        alias_settings,
+        title_cleanup_settings,
+    ) -> None:
         self.controller = controller
         self.alias_settings = alias_settings
+        self.title_cleanup_settings = title_cleanup_settings
         self.shown = False
         self.instances.append(self)
 
@@ -65,6 +72,7 @@ def test_application_startup_loads_valid_aliases(
     assert window.controller.artist_alias_rules == rules
     assert window.controller.settings_warning_details is None
     assert window.alias_settings.path == path
+    assert window.title_cleanup_settings.path == path
 
 
 def test_application_startup_loads_complete_v2_normalization_settings(

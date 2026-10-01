@@ -26,14 +26,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     application = QApplication(arguments)
     application.setApplicationName("Music Renamer 音樂檔名整理工具")
     alias_settings: ArtistAliasSettingsStore | None
+    title_cleanup_settings: ApplicationSettingsStore | None
     try:
         settings_store = ApplicationSettingsStore()
         startup = load_startup_settings(settings_store)
         alias_settings = ArtistAliasSettingsStore(
             application_store=settings_store
         )
+        title_cleanup_settings = settings_store
     except ApplicationSettingsError as exc:
         alias_settings = None
+        title_cleanup_settings = None
         startup = StartupApplicationSettings(ApplicationSettings(), exc)
     warning_details = (
         None
@@ -44,6 +47,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         application_settings=startup.settings,
         settings_warning_details=warning_details,
     )
-    window = MainWindow(controller, alias_settings=alias_settings)
+    window = MainWindow(
+        controller,
+        alias_settings=alias_settings,
+        title_cleanup_settings=title_cleanup_settings,
+    )
     window.show()
     return application.exec()

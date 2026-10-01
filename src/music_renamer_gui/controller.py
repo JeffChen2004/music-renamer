@@ -50,6 +50,7 @@ VALIDATION_ISSUE_MESSAGES = {
     "metadata_read_failed": "無法讀取中繼資料",
     "source_changed_during_metadata_read": "讀取中繼資料時來源檔案已變更",
     "metadata_normalization_failed": "中繼資料正規化失敗",
+    "normalized_title_empty": "標題清理後不可為空白",
     "filename_generation_failed": "無法產生新檔名",
     "duplicate_source": "重新命名計畫中有重複的來源檔案",
     "duplicate_physical_source": "不同來源路徑指向同一個實體檔案",

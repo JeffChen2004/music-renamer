@@ -56,6 +56,12 @@ class ArtistAliasSettingsWriter(Protocol):
     ) -> tuple[ArtistAliasRule, ...]: ...
 
 
+class TitleCleanupSettingsWriter(Protocol):
+    def update_title_cleanup_rules(
+        self, rules: Sequence[TitleCleanupRule]
+    ) -> ApplicationSettings: ...
+
+
 @dataclass(frozen=True, slots=True)
 class StartupAliasSettings:
     """Compatibility view for callers that only consume Artist Alias rules."""

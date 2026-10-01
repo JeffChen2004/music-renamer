@@ -27,8 +27,9 @@ from .alias_editor import ArtistAliasDialog
 from .controller import ApplicationController, BusyTask, PreflightDisposition
 from .dialogs import DialogService, QtDialogService
 from .format_editor import FilenameFormatEditor
-from .settings import ArtistAliasSettingsWriter
+from .settings import ArtistAliasSettingsWriter, TitleCleanupSettingsWriter
 from .table_model import PreviewTableModel
+from .title_cleanup_editor import TitleCleanupDialog
 from .workers import (
     ExecutionWorkerResult,
     OperationRunner,
@@ -52,6 +53,7 @@ class MainWindow(QMainWindow):
         operation_runner: OperationRunner | None = None,
         dialog_service: DialogService | None = None,
         alias_settings: ArtistAliasSettingsWriter | None = None,
+        title_cleanup_settings: TitleCleanupSettingsWriter | None = None,
     ) -> None:
         super().__init__()
         self.controller = controller
@@ -61,6 +63,7 @@ class MainWindow(QMainWindow):
         )
         self.dialog_service = dialog_service or QtDialogService()
         self.alias_settings = alias_settings
+        self.title_cleanup_settings = title_cleanup_settings
         self.setWindowTitle("Music Renamer 音樂檔名整理工具")
         self.resize(900, 720)
 
@@ -74,6 +77,7 @@ class MainWindow(QMainWindow):
         self.template_validation_label = self.format_editor.validation_label
         self.scan_button = QPushButton("掃描 / 重新整理預覽")
         self.alias_button = QPushButton("藝人別名…")
+        self.title_cleanup_button = QPushButton("標題清理…")
 
         self.preview_model = PreviewTableModel()
         self.preview_table = QTableView()
@@ -104,6 +108,7 @@ class MainWindow(QMainWindow):
         template_actions = QVBoxLayout()
         template_actions.addWidget(self.scan_button)
         template_actions.addWidget(self.alias_button)
+        template_actions.addWidget(self.title_cleanup_button)
         template_actions.addStretch(1)
         template_layout.addLayout(template_actions)
         root_layout.addLayout(template_layout)
@@ -124,6 +129,7 @@ class MainWindow(QMainWindow):
         self.template_edit.textChanged.connect(self._template_changed)
         self.scan_button.clicked.connect(self._preview_requested)
         self.alias_button.clicked.connect(self._artist_aliases_requested)
+        self.title_cleanup_button.clicked.connect(self._title_cleanup_requested)
         self.rename_button.clicked.connect(self._rename_requested)
         self.undo_button.clicked.connect(self._undo_requested)
         self.render_state()
@@ -151,6 +157,15 @@ class MainWindow(QMainWindow):
             ""
             if self.alias_settings is not None
             else "藝人別名設定目前無法使用。"
+        )
+        self.title_cleanup_button.setEnabled(
+            ui_state.alias_editor_enabled
+            and self.title_cleanup_settings is not None
+        )
+        self.title_cleanup_button.setToolTip(
+            ""
+            if self.title_cleanup_settings is not None
+            else "標題清理設定目前無法使用。"
         )
         self.format_editor.set_editor_enabled(ui_state.template_enabled)
         self.format_editor.set_validation(self.controller.template_validation)
@@ -202,6 +217,25 @@ class MainWindow(QMainWindow):
         self.controller.clear_settings_warning()
         if not changed and had_warning:
             self.controller.batch_message = "藝人別名已儲存。"
+        self.render_state()
+
+    def _title_cleanup_requested(self) -> None:
+        if self.title_cleanup_settings is None:
+            return
+        dialog = TitleCleanupDialog(
+            self.controller.title_cleanup_rules,
+            self.title_cleanup_settings,
+            self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if dialog.saved_rules is None:
+            return
+        had_warning = self.controller.settings_warning_details is not None
+        changed = self.controller.set_title_cleanup_rules(dialog.saved_rules)
+        self.controller.clear_settings_warning()
+        if not changed and had_warning:
+            self.controller.batch_message = "標題清理設定已儲存。"
         self.render_state()
 
     def _start_scan(self, *, preserve_message: bool = False) -> None:
