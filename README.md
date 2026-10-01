@@ -1,13 +1,17 @@
 # Music Renamer
 
-Music Renamer v0.3.0 是一套以 metadata 為基礎的音樂檔案重新命名工具。Core 可讀取 Opus 與 M4A 檔案的內嵌 metadata、建立安全的重新命名計畫，並在使用者核准後執行兩階段重新命名。選用的 PySide6 桌面 GUI 提供資料夾掃描、預覽、Rename 與同一 session 內的 Undo。
+Music Renamer v0.4.0 是一套以 metadata 為基礎的音樂檔案重新命名工具。Core 可讀取 Opus 與 M4A 檔案的內嵌 metadata、依使用者明確設定的規則產生有效 metadata、建立安全的重新命名計畫，並在使用者核准後執行兩階段重新命名。選用的 PySide6 桌面 GUI 提供檔名格式、藝人別名與標題清理編輯器，以及資料夾掃描、預覽、Rename 和同一 session 內的 Undo。
 
 工具不會修改內嵌 metadata 或音訊內容。與 YouTube Audio Downloader 的 metadata 相容性 contract 記錄於 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md)；本專案不會 import 或依賴 Downloader 原始碼。
 
 ## Core 功能
 
 - 透過 Mutagen 讀取 `.opus` 與 `.m4a` 的內嵌 metadata，並正規化為統一的 `TrackMetadata` model。
-- 依 metadata 與 filename template 產生使用絕對路徑的 `RenamePlan`。
+- 以 `MetadataNormalizationPipeline` 保留 raw metadata，並另外產生供規劃使用的 effective metadata 與 transformation trace。
+- 支援明確、完全相符的 Artist Alias 規則，將 raw artist 對應至使用者指定的 canonical artist；不會進行模糊比對或自動移除 `- Topic`。
+- 支援依宣告順序執行、完全相符的 Title Cleanup `Remove Prefix` 與 `Remove Suffix` 規則；未命中時維持原值，清理成空標題時則安全地將該項目標記為錯誤。
+- 提供 Core-backed filename template validation。template 欄位是必要值；任何使用到但缺少的 metadata 都會使該項目成為錯誤。
+- 依 effective metadata 與 filename template 產生使用絕對路徑的 `RenamePlan`，並保留原始音訊副檔名。
 - 清理 Windows 不允許的檔名字元，同時保留原始副檔名。
 - 建立來源檔案 identity snapshot，並在執行前驗證來源是否仍為規劃時的檔案。
 - 提供不修改 filesystem 的 preflight validation。
@@ -23,10 +27,13 @@ Music Renamer v0.3.0 是一套以 metadata 為基礎的音樂檔案重新命名�
 - PySide6 桌面 GUI。
 - 選擇單一資料夾。
 - 非遞迴探索資料夾第一層的 `.opus` 與 `.m4a` 檔案。
-- 編輯 filename template；預設為 `{artist} - {title}`。
+- 使用檔名格式編輯器輸入 template；預設為 `{artist} - {title}`，可點擊欄位按鈕插入 placeholder，並即時顯示 Core validation 結果。
+- 支援 Unicode 裝飾，例如 `【{artist}】 {title}`；副檔名由 Core 自動保留，不需也不應寫入 template。
+- 使用藝人別名編輯器建立、編輯、移除並持久化明確的 raw artist → canonical artist 規則。
+- 使用標題清理編輯器建立、編輯、移除、排序並持久化 exact prefix/suffix 規則。
 - 在背景執行檔案探索與 rename planning，避免阻塞 GUI thread。
-- 以 preview table 顯示原始檔名、新檔名、artist、title、status 與結構化 Reason。
-- 顯示 `Ready`、`Warning`、`Error` 與 `Unchanged` 狀態。
+- 以 preview table 顯示原始檔名、新檔名、effective artist、effective title、status 與結構化 Reason；tooltip 可檢視 raw/effective 值與 transformation trace。
+- 顯示「就緒」、「警告」、「錯誤」與「不變」狀態。
 - Rename 前重新執行 read-only preflight，並顯示確認對話框。
 - 含 warning 的計畫需要使用者明確確認後才會執行。
 - 只透過 Core 的 `RenameExecutor` 執行安全 Rename。
@@ -67,14 +74,62 @@ py -m venv .venv
 .venv\Scripts\python -m music_renamer_gui
 ```
 
+也可以從檔案總管雙擊 repository 根目錄的 `啟動 Music Renamer.bat`。Launcher 會先切換至專案目錄，優先使用 `.venv\Scripts\python.exe`，不存在時才使用系統 `python`；啟動失敗時會保留視窗並顯示 exit code。
+
 基本使用流程：
 
 1. 選擇包含音樂檔案的資料夾。
-2. 確認或修改 filename template。
-3. 按下 **Scan / Refresh Preview**。
-4. 檢查每一列的 status 與 Reason。
-5. 按下 **Rename**，閱讀確認資訊後決定是否執行。
-6. 如有需要，使用 **Undo** 還原同一 session 內最近一次成功的 GUI Rename。
+2. 確認或修改檔名格式，並視需要設定藝人別名與標題清理規則。
+3. 按下 **掃描 / 重新整理預覽**。
+4. 檢查每一列的狀態與原因。
+5. 按下 **重新命名**，閱讀確認資訊後決定是否執行。
+6. 如有需要，使用 **復原** 還原同一 session 內最近一次成功的 GUI Rename。
+
+## v0.4 實際工作流程
+
+假設檔案的 raw embedded metadata 是：
+
+```text
+artist = GIRLS BAND CRY Channel
+title = 【Official Music Video】トゲナシトゲアリ「偽りの理」 - アニメ「ガールズバンドクライ」
+```
+
+設定 Artist Alias：
+
+```text
+GIRLS BAND CRY Channel → TOGENASHI TOGEARI
+```
+
+再依序設定 Title Cleanup：
+
+```text
+Remove Prefix: 【Official Music Video】
+Remove Suffix:  - アニメ「ガールズバンドクライ」
+```
+
+使用檔名格式：
+
+```text
+【{artist}】 {title}
+```
+
+Opus preview 會是：
+
+```text
+【TOGENASHI TOGEARI】 トゲナシトゲアリ「偽りの理」.opus
+```
+
+Artist Alias 與 Title Cleanup 都是使用者明確建立的規則，只影響 planning 使用的 effective metadata；檔案內的 embedded artist/title 不會被改寫。目前不會自動從引號中抽取 `偽りの理`，也不會猜測藝人或標題。
+
+## 應用程式設定
+
+Windows GUI 設定儲存於：
+
+```text
+%APPDATA%\Music Renamer\settings.json
+```
+
+目前 schema v2 保存 Artist Alias 與依宣告順序排列的 Title Cleanup 規則。舊有 schema v1 仍可讀取，只有下次使用者正常儲存設定時才會寫成 v2。格式錯誤或無效的設定不會被靜默覆寫，也不會只套用其中一部分；啟動載入失敗時，GUI 會顯示警告並以空的 normalization config 繼續運作。
 
 ## 目前限制
 
@@ -91,20 +146,54 @@ py -m venv .venv
 - Rollback 與 Undo compensation 都是 best-effort，可能無法完整恢復。
 - Runtime identity 會在可用時使用 device/file ID，並搭配檔案大小與奈秒精度修改時間；尚未提供 SHA-256 runtime identity mode。
 - 外部修改、移動、替換或刪除檔案可能使 Undo 被拒絕；原始來源路徑被無關檔案占用時也會拒絕 Undo。
+- Template 使用到的 metadata 欄位若缺失，該項目會成為錯誤；不會以空字串代替。
+- Template 不支援 optional segment、條件語法或 derived fields。
+- Artist Alias 僅使用使用者建立的明確、完全相符規則；不提供模糊藝人比對，也不會自動清理 `- Topic`。
+- Title Cleanup 僅支援完全相符的 prefix/suffix，並依宣告順序執行；不支援 regex、條件規則或 quoted-title extraction。
+- Normalization 只影響重新命名規劃；不會改寫 embedded metadata。
 
-## 尚未實作
+## 未來 Roadmap
 
-- Metadata 品質評估
-- 檔名 fallback parser
-- Metadata correction/editor
-- YouTube lookup
-- AI resolver
-- 與 YouTube Audio Downloader 直接整合
-- 遞迴音樂庫管理
-- Persistent settings
-- Persistent Undo history
-- Executable installer/package
-- 長時間操作的 progress 顯示與 cancellation
+- 更豐富但仍可預測的標題 parsing／extraction。
+- `TemplateContext` 與 derived template fields。
+- Metadata 品質評估與 filename fallback parser。
+- 選用的 YouTube lookup 與 AI resolution。
+- 與 YouTube Audio Downloader 共用核心邏輯或直接整合。
+- Persistent transaction journal、跨程式重啟 Undo 與 crash recovery。
+- 視需求擴充更多音訊格式、遞迴音樂庫管理、逐列選取、installer，以及長時間操作的 progress／cancellation。
+
+Roadmap 項目均尚未實作；目前版本不包含 regex、title extraction、YouTube lookup、AI 或 Downloader integration。
+
+## 架構與責任邊界
+
+Core 的正式 planning 流程為：
+
+```text
+Metadata Reader
+→ raw TrackMetadata
+→ MetadataNormalizationPipeline
+   ├ ArtistAliasNormalizer
+   └ TitleCleanupNormalizer
+→ MetadataResolution / effective metadata
+→ FilenameTemplate
+→ Windows filename sanitization
+→ RenamePlanner
+→ preflight
+→ RenameExecutor
+```
+
+GUI 的 planning 流程為：
+
+```text
+ApplicationSettings
+→ Controller 的 immutable planning inputs
+→ ScanRequest snapshot
+→ background Worker
+→ Core RenamePlanner
+→ Preview
+```
+
+GUI 只負責收集設定、呈現 Core 結果與要求執行。正式的 metadata normalization、檔名 render、sanitization、collision 判定與音訊 filesystem rename 都由 Core 處理。
 
 ## 對外應用程式 API
 
@@ -200,24 +289,24 @@ Undo 會先在不進行 mutation 的情況下驗證完整批次。每一個記�
 
 - [ ] GUI 可以正常開啟。
 - [ ] 預設 template 為 `{artist} - {title}`。
-- [ ] 尚未建立 preview 時，Rename 與 Undo 按鈕都不可用。
+- [ ] 尚未建立 preview 時，「重新命名」與「復原」按鈕都不可用。
 
 ### Preview
 
 - [ ] 選擇資料夾並執行 scan。
-- [ ] Preview 的檔名、status 與 Reason 正確。
+- [ ] Preview 的檔名、狀態與原因正確。
 
 ### Rename
 
-- [ ] 按下 Rename 後會顯示確認對話框。
-- [ ] Rename 成功後，filesystem 與 preview 都會重新掃描。
+- [ ] 按下「重新命名」後會顯示確認對話框。
+- [ ] 重新命名成功後，filesystem 與 preview 都會重新掃描。
 
 ### Undo
 
-- [ ] 成功 Rename 後 Undo 會啟用。
-- [ ] Undo 可還原原始檔名，完成後 preview 會再次重新掃描。
+- [ ] 成功重新命名後，「復原」會啟用。
+- [ ] 復原可還原原始檔名，完成後 preview 會再次重新掃描。
 
 ### Safety
 
 - [ ] 目的路徑 collision 不會覆寫既有檔案。
-- [ ] Rename 後若檔案被外部修改，Undo 會拒絕執行並顯示原因。
+- [ ] 重新命名後若檔案被外部修改，復原會拒絕執行並顯示原因。

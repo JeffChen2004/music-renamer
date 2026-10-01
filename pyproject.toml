@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "music-renamer-core"
-version = "0.3.0"
+version = "0.4.0"
 description = "Metadata-driven audio rename planning, execution, and session Undo"
 readme = "README.md"
 requires-python = ">=3.11"
