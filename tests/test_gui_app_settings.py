@@ -2,9 +2,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from music_renamer_core import ArtistAliasRule
+from music_renamer_core import (
+    ArtistAliasRule,
+    TitleCleanupRule,
+    TitleCleanupRuleKind,
+)
 from music_renamer_gui import app
-from music_renamer_gui.settings import ArtistAliasSettingsStore
+from music_renamer_gui.settings import (
+    ApplicationSettings,
+    ApplicationSettingsStore,
+    ArtistAliasSettingsStore,
+)
 
 
 class FakeApplication:
@@ -59,6 +67,28 @@ def test_application_startup_loads_valid_aliases(
     assert window.alias_settings.path == path
 
 
+def test_application_startup_loads_complete_v2_normalization_settings(
+    monkeypatch, tmp_path: Path
+) -> None:
+    path = tmp_path / "Music Renamer" / "settings.json"
+    settings = ApplicationSettings(
+        artist_aliases=(ArtistAliasRule("Raw", "Canonical"),),
+        title_cleanup_rules=(
+            TitleCleanupRule(
+                TitleCleanupRuleKind.REMOVE_PREFIX,
+                "【Official Music Video】",
+            ),
+        ),
+    )
+    ApplicationSettingsStore(path).save(settings)
+
+    window = _run_app(monkeypatch, tmp_path)
+
+    assert window.controller.artist_alias_rules == settings.artist_aliases
+    assert window.controller.title_cleanup_rules == settings.title_cleanup_rules
+    assert window.controller.settings_warning_details is None
+
+
 def test_application_startup_survives_malformed_alias_settings(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -69,6 +99,7 @@ def test_application_startup_survives_malformed_alias_settings(
     window = _run_app(monkeypatch, tmp_path)
 
     assert window.controller.artist_alias_rules == ()
+    assert window.controller.title_cleanup_rules == ()
     assert "malformed_json" in window.controller.settings_warning_details
     assert "無法載入" in window.controller.batch_message
     assert path.read_text(encoding="utf-8") == "{broken"

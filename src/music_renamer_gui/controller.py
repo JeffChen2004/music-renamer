@@ -17,6 +17,8 @@ from music_renamer_core import (
     RenamePlan,
     RenameStatus,
     TemplateValidationResult,
+    TitleCleanupRule,
+    TitleCleanupRuleSetError,
     TransactionOutcome,
     UndoExecutor,
     UndoOutcome,
@@ -24,9 +26,11 @@ from music_renamer_core import (
     ValidationIssue,
     validate_artist_alias_rules,
     validate_filename_template,
+    validate_title_cleanup_rules,
 )
 
 if TYPE_CHECKING:
+    from .settings import ApplicationSettings
     from .workers import (
         ExecutionRequest,
         ExecutionWorkerResult,
@@ -128,18 +132,31 @@ class ApplicationController:
         self,
         *,
         undo_executor: UndoExecutor | None = None,
+        application_settings: ApplicationSettings | None = None,
         artist_alias_rules: tuple[ArtistAliasRule, ...] = (),
+        title_cleanup_rules: tuple[TitleCleanupRule, ...] = (),
         settings_warning_details: str | None = None,
     ) -> None:
+        if application_settings is not None:
+            if artist_alias_rules or title_cleanup_rules:
+                raise ValueError(
+                    "application_settings cannot be combined with individual rule sets"
+                )
+            artist_alias_rules = application_settings.artist_aliases
+            title_cleanup_rules = application_settings.title_cleanup_rules
         alias_validation = validate_artist_alias_rules(artist_alias_rules)
         if not alias_validation.is_valid:
             raise ArtistAliasRuleSetError(alias_validation.issues)
+        title_validation = validate_title_cleanup_rules(title_cleanup_rules)
+        if not title_validation.is_valid:
+            raise TitleCleanupRuleSetError(title_validation.issues)
         self.selected_folder: Path | None = None
         self.template_text = DEFAULT_TEMPLATE
         self.template_validation: TemplateValidationResult = (
             validate_filename_template(DEFAULT_TEMPLATE)
         )
         self.artist_alias_rules = alias_validation.normalized_rules
+        self.title_cleanup_rules = title_validation.normalized_rules
         self.settings_warning_details = settings_warning_details
         self.input_revision = 0
         self.active_plan: RenamePlan | None = None
@@ -150,7 +167,7 @@ class ApplicationController:
         self.undoable_execution: ExecutionResult | None = None
         self.latest_undo: UndoResult | None = None
         self.batch_message = (
-            "無法載入藝人別名設定，應用程式將在不套用別名的情況下繼續。"
+            "無法載入應用程式設定，將在不套用正規化規則的情況下繼續。"
             if settings_warning_details is not None
             else "尚無預覽"
         )
@@ -204,6 +221,21 @@ class ApplicationController:
         self.batch_message = "尚無預覽"
         return True
 
+    def set_title_cleanup_rules(
+        self, rules: tuple[TitleCleanupRule, ...]
+    ) -> bool:
+        validation = validate_title_cleanup_rules(rules)
+        if not validation.is_valid:
+            raise TitleCleanupRuleSetError(validation.issues)
+        normalized = validation.normalized_rules
+        if normalized == self.title_cleanup_rules:
+            return False
+        self.title_cleanup_rules = normalized
+        self.input_revision += 1
+        self._invalidate_plan()
+        self.batch_message = "尚無預覽"
+        return True
+
     def clear_settings_warning(self) -> None:
         self.settings_warning_details = None
 
@@ -215,7 +247,7 @@ class ApplicationController:
 
         if not self.derive_ui_state().scan_enabled:
             return None
-        from .workers import ScanRequest
+        from .workers import NormalizationConfigSnapshot, ScanRequest
 
         assert self.selected_folder is not None
         self._next_task_id += 1
@@ -224,7 +256,10 @@ class ApplicationController:
             revision=self.input_revision,
             folder=self.selected_folder,
             template_text=self.template_text,
-            artist_alias_rules=self.artist_alias_rules,
+            normalization=NormalizationConfigSnapshot(
+                artist_alias_rules=self.artist_alias_rules,
+                title_cleanup_rules=self.title_cleanup_rules,
+            ),
         )
         self._active_scan_id = request.task_id
         self._active_scan_preserve_message = preserve_message

@@ -19,6 +19,8 @@ from music_renamer_core import (
     RenameExecutor,
     RenamePlan,
     RenamePlanner,
+    TitleCleanupNormalizer,
+    TitleCleanupRule,
     UndoExecutor,
     UndoResult,
     preflight,
@@ -28,12 +30,53 @@ from .discovery import discover_candidates
 
 
 @dataclass(frozen=True, slots=True)
+class NormalizationConfigSnapshot:
+    artist_alias_rules: tuple[ArtistAliasRule, ...] = ()
+    title_cleanup_rules: tuple[TitleCleanupRule, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class ScanRequest:
     task_id: int
     revision: int
     folder: Path
     template_text: str
-    artist_alias_rules: tuple[ArtistAliasRule, ...] = ()
+    normalization: NormalizationConfigSnapshot
+
+    def __init__(
+        self,
+        task_id: int,
+        revision: int,
+        folder: Path,
+        template_text: str,
+        artist_alias_rules: tuple[ArtistAliasRule, ...] = (),
+        title_cleanup_rules: tuple[TitleCleanupRule, ...] = (),
+        *,
+        normalization: NormalizationConfigSnapshot | None = None,
+    ) -> None:
+        if normalization is not None and (
+            artist_alias_rules or title_cleanup_rules
+        ):
+            raise ValueError(
+                "normalization cannot be combined with individual rule sets"
+            )
+        snapshot = normalization or NormalizationConfigSnapshot(
+            artist_alias_rules=tuple(artist_alias_rules),
+            title_cleanup_rules=tuple(title_cleanup_rules),
+        )
+        object.__setattr__(self, "task_id", task_id)
+        object.__setattr__(self, "revision", revision)
+        object.__setattr__(self, "folder", folder)
+        object.__setattr__(self, "template_text", template_text)
+        object.__setattr__(self, "normalization", snapshot)
+
+    @property
+    def artist_alias_rules(self) -> tuple[ArtistAliasRule, ...]:
+        return self.normalization.artist_alias_rules
+
+    @property
+    def title_cleanup_rules(self) -> tuple[TitleCleanupRule, ...]:
+        return self.normalization.title_cleanup_rules
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +151,12 @@ def plan_folder(request: ScanRequest) -> ScanResult:
 
     try:
         candidates = discover_candidates(request.folder)
+        snapshot = request.normalization
         normalizer = MetadataNormalizationPipeline(
-            (ArtistAliasNormalizer(request.artist_alias_rules),)
+            (
+                ArtistAliasNormalizer(snapshot.artist_alias_rules),
+                TitleCleanupNormalizer(snapshot.title_cleanup_rules),
+            )
         )
         plan = RenamePlanner(
             request.template_text,

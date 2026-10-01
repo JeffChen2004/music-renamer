@@ -1,26 +1,28 @@
-"""Minimal application-level persistence for artist alias rules."""
+"""Minimal versioned persistence for application normalization settings."""
 
 from __future__ import annotations
 
 import json
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, Sequence
 
 from music_renamer_core import (
     ArtistAliasRule,
+    TitleCleanupRule,
+    TitleCleanupRuleKind,
     validate_artist_alias_rules,
+    validate_title_cleanup_rules,
 )
 
-from .controller import artist_alias_issue_text
+SETTINGS_SCHEMA_VERSION = 2
 
 
-SETTINGS_SCHEMA_VERSION = 1
+class ApplicationSettingsError(Exception):
+    """A structured, user-presentable settings persistence failure."""
 
-
-class ArtistAliasSettingsError(Exception):
     def __init__(
         self,
         code: str,
@@ -32,6 +34,22 @@ class ArtistAliasSettingsError(Exception):
         super().__init__(message)
 
 
+# Compatibility name used by the existing Artist Alias dialog contract.
+ArtistAliasSettingsError = ApplicationSettingsError
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationSettings:
+    artist_aliases: tuple[ArtistAliasRule, ...] = ()
+    title_cleanup_rules: tuple[TitleCleanupRule, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class StartupApplicationSettings:
+    settings: ApplicationSettings
+    warning: ApplicationSettingsError | None = None
+
+
 class ArtistAliasSettingsWriter(Protocol):
     def save(
         self, rules: Sequence[ArtistAliasRule]
@@ -40,83 +58,65 @@ class ArtistAliasSettingsWriter(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class StartupAliasSettings:
+    """Compatibility view for callers that only consume Artist Alias rules."""
+
     rules: tuple[ArtistAliasRule, ...]
-    warning: ArtistAliasSettingsError | None = None
+    warning: ApplicationSettingsError | None = None
 
 
 def default_settings_path() -> Path:
     appdata = os.environ.get("APPDATA")
     if not appdata:
-        raise ArtistAliasSettingsError(
+        raise ApplicationSettingsError(
             "settings_path_unavailable",
-            "無法取得 APPDATA，藝人別名設定無法永久儲存。",
+            "無法取得 APPDATA，應用程式設定無法永久儲存。",
         )
     root = Path(appdata)
     if not root.is_absolute():
-        raise ArtistAliasSettingsError(
+        raise ApplicationSettingsError(
             "settings_path_unavailable",
-            "APPDATA 必須是絕對路徑，藝人別名設定無法永久儲存。",
+            "APPDATA 必須是絕對路徑，應用程式設定無法永久儲存。",
         )
     return root / "Music Renamer" / "settings.json"
 
 
-class ArtistAliasSettingsStore:
+class ApplicationSettingsStore:
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = default_settings_path() if path is None else Path(path)
 
-    def load(self) -> tuple[ArtistAliasRule, ...]:
+    def load(self) -> ApplicationSettings:
         if not self.path.exists():
-            return ()
+            return ApplicationSettings()
         try:
             text = self.path.read_text(encoding="utf-8")
             document = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise ArtistAliasSettingsError(
+            raise ApplicationSettingsError(
                 "malformed_json",
-                f"藝人別名設定含有格式錯誤的 JSON：{exc}",
+                f"應用程式設定含有格式錯誤的 JSON：{exc}",
                 self.path,
             ) from exc
         except (OSError, UnicodeError) as exc:
-            raise ArtistAliasSettingsError(
+            raise ApplicationSettingsError(
                 "settings_read_failed",
-                f"無法讀取藝人別名設定：{exc}",
+                f"無法讀取應用程式設定：{exc}",
                 self.path,
             ) from exc
 
-        rules = self._parse_document(document)
-        validation = validate_artist_alias_rules(rules)
-        if not validation.is_valid:
-            details = "; ".join(
-                f"{issue.code}: {artist_alias_issue_text(issue)}"
-                for issue in validation.issues
-            )
-            raise ArtistAliasSettingsError(
-                "invalid_aliases",
-                f"藝人別名設定無效：{details}",
-                self.path,
-            )
-        return validation.normalized_rules
+        settings = self._parse_document(document)
+        return self._validate(settings, operation="載入")
 
-    def save(
-        self, rules: Sequence[ArtistAliasRule]
-    ) -> tuple[ArtistAliasRule, ...]:
-        validation = validate_artist_alias_rules(rules)
-        if not validation.is_valid:
-            details = "; ".join(
-                f"{issue.code}: {artist_alias_issue_text(issue)}"
-                for issue in validation.issues
-            )
-            raise ArtistAliasSettingsError(
-                "invalid_aliases",
-                f"藝人別名未儲存：{details}",
-                self.path,
-            )
-        normalized = validation.normalized_rules
+    def save(self, settings: ApplicationSettings) -> ApplicationSettings:
+        normalized = self._validate(settings, operation="儲存")
         document = {
             "schema_version": SETTINGS_SCHEMA_VERSION,
             "artist_aliases": [
                 {"source": rule.source, "target": rule.target}
-                for rule in normalized
+                for rule in normalized.artist_aliases
+            ],
+            "title_cleanup_rules": [
+                {"type": rule.kind.value, "text": rule.text}
+                for rule in normalized.title_cleanup_rules
             ],
         }
         serialized = json.dumps(
@@ -145,31 +145,121 @@ class ArtistAliasSettingsStore:
                     temporary_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-            raise ArtistAliasSettingsError(
+            raise ApplicationSettingsError(
                 "settings_write_failed",
-                f"無法儲存藝人別名設定：{exc}",
+                f"無法儲存應用程式設定：{exc}",
                 self.path,
             ) from exc
         return normalized
 
-    def _parse_document(self, document: object) -> tuple[ArtistAliasRule, ...]:
-        if not isinstance(document, dict):
-            raise self._shape_error("設定檔根節點必須是 JSON 物件。")
-        if set(document) != {"schema_version", "artist_aliases"}:
-            raise self._shape_error(
-                "設定檔只能包含 schema_version 與 artist_aliases。"
+    def update_artist_aliases(
+        self, rules: Sequence[ArtistAliasRule]
+    ) -> ApplicationSettings:
+        validation = validate_artist_alias_rules(rules)
+        if not validation.is_valid:
+            details = "; ".join(
+                f"{issue.code}: {issue.message}" for issue in validation.issues
             )
-        version = document["schema_version"]
-        if isinstance(version, bool) or not isinstance(version, int):
-            raise self._shape_error("schema_version 必須是整數。")
-        if version != SETTINGS_SCHEMA_VERSION:
-            raise ArtistAliasSettingsError(
-                "unsupported_schema_version",
-                f"不支援的藝人別名設定結構版本：{version}",
+            raise ApplicationSettingsError(
+                "invalid_aliases",
+                f"藝人別名設定無法儲存：{details}",
+                self.path,
+            )
+        current = self.load()
+        return self.save(
+            replace(current, artist_aliases=validation.normalized_rules)
+        )
+
+    def update_title_cleanup_rules(
+        self, rules: Sequence[TitleCleanupRule]
+    ) -> ApplicationSettings:
+        validation = validate_title_cleanup_rules(rules)
+        if not validation.is_valid:
+            details = "; ".join(
+                f"{issue.code}: {issue.message}" for issue in validation.issues
+            )
+            raise ApplicationSettingsError(
+                "invalid_title_cleanup_rules",
+                f"標題清理設定無法儲存：{details}",
+                self.path,
+            )
+        current = self.load()
+        return self.save(
+            replace(current, title_cleanup_rules=validation.normalized_rules)
+        )
+
+    def _validate(
+        self,
+        settings: ApplicationSettings,
+        *,
+        operation: str,
+    ) -> ApplicationSettings:
+        alias_validation = validate_artist_alias_rules(settings.artist_aliases)
+        if not alias_validation.is_valid:
+            details = "; ".join(
+                f"{issue.code}: {issue.message}"
+                for issue in alias_validation.issues
+            )
+            raise ApplicationSettingsError(
+                "invalid_aliases",
+                f"藝人別名設定無法{operation}：{details}",
                 self.path,
             )
 
-        aliases = document["artist_aliases"]
+        title_validation = validate_title_cleanup_rules(
+            settings.title_cleanup_rules
+        )
+        if not title_validation.is_valid:
+            details = "; ".join(
+                f"{issue.code}: {issue.message}"
+                for issue in title_validation.issues
+            )
+            raise ApplicationSettingsError(
+                "invalid_title_cleanup_rules",
+                f"標題清理設定無法{operation}：{details}",
+                self.path,
+            )
+
+        return ApplicationSettings(
+            artist_aliases=alias_validation.normalized_rules,
+            title_cleanup_rules=title_validation.normalized_rules,
+        )
+
+    def _parse_document(self, document: object) -> ApplicationSettings:
+        if not isinstance(document, dict):
+            raise self._shape_error("設定檔根節點必須是 JSON 物件。")
+        if "schema_version" not in document:
+            raise self._shape_error("設定檔缺少 schema_version。")
+        version = document["schema_version"]
+        if isinstance(version, bool) or not isinstance(version, int):
+            raise self._shape_error("schema_version 必須是整數。")
+        if version == 1:
+            expected_keys = {"schema_version", "artist_aliases"}
+        elif version == SETTINGS_SCHEMA_VERSION:
+            expected_keys = {
+                "schema_version",
+                "artist_aliases",
+                "title_cleanup_rules",
+            }
+        else:
+            raise ApplicationSettingsError(
+                "unsupported_schema_version",
+                f"不支援的應用程式設定結構版本：{version}",
+                self.path,
+            )
+        if set(document) != expected_keys:
+            required = "、".join(sorted(expected_keys))
+            raise self._shape_error(f"schema v{version} 設定檔必須包含：{required}。")
+
+        aliases = self._parse_aliases(document["artist_aliases"])
+        title_rules = (
+            ()
+            if version == 1
+            else self._parse_title_rules(document["title_cleanup_rules"])
+        )
+        return ApplicationSettings(aliases, title_rules)
+
+    def _parse_aliases(self, aliases: object) -> tuple[ArtistAliasRule, ...]:
         if not isinstance(aliases, list):
             raise self._shape_error("artist_aliases 必須是 JSON 陣列。")
         rules: list[ArtistAliasRule] = []
@@ -187,14 +277,77 @@ class ArtistAliasSettingsStore:
             rules.append(ArtistAliasRule(source, target))
         return tuple(rules)
 
-    def _shape_error(self, message: str) -> ArtistAliasSettingsError:
-        return ArtistAliasSettingsError("invalid_settings_shape", message, self.path)
+    def _parse_title_rules(
+        self, title_rules: object
+    ) -> tuple[TitleCleanupRule, ...]:
+        if not isinstance(title_rules, list):
+            raise self._shape_error("title_cleanup_rules 必須是 JSON 陣列。")
+        rules: list[TitleCleanupRule] = []
+        for index, item in enumerate(title_rules):
+            if not isinstance(item, dict) or set(item) != {"type", "text"}:
+                raise self._shape_error(
+                    f"title_cleanup_rules[{index}] 必須包含 type 與 text。"
+                )
+            rule_type = item["type"]
+            text = item["text"]
+            if not isinstance(rule_type, str) or not isinstance(text, str):
+                raise self._shape_error(
+                    f"title_cleanup_rules[{index}] 的 type 與 text 必須是字串。"
+                )
+            try:
+                kind = TitleCleanupRuleKind(rule_type)
+            except ValueError as exc:
+                raise ApplicationSettingsError(
+                    "unknown_title_cleanup_rule_type",
+                    f"未知的標題清理規則類型：{rule_type}",
+                    self.path,
+                ) from exc
+            rules.append(TitleCleanupRule(kind, text))
+        return tuple(rules)
+
+    def _shape_error(self, message: str) -> ApplicationSettingsError:
+        return ApplicationSettingsError("invalid_settings_shape", message, self.path)
+
+
+class ArtistAliasSettingsStore:
+    """Compatibility adapter that preserves every non-alias settings section."""
+
+    def __init__(
+        self,
+        path: str | Path | None = None,
+        *,
+        application_store: ApplicationSettingsStore | None = None,
+    ) -> None:
+        self.application_store = application_store or ApplicationSettingsStore(path)
+
+    @property
+    def path(self) -> Path:
+        return self.application_store.path
+
+    def load(self) -> tuple[ArtistAliasRule, ...]:
+        return self.application_store.load().artist_aliases
+
+    def save(
+        self, rules: Sequence[ArtistAliasRule]
+    ) -> tuple[ArtistAliasRule, ...]:
+        return self.application_store.update_artist_aliases(rules).artist_aliases
+
+
+def load_startup_settings(
+    store: ApplicationSettingsStore,
+) -> StartupApplicationSettings:
+    try:
+        return StartupApplicationSettings(store.load())
+    except ApplicationSettingsError as exc:
+        return StartupApplicationSettings(ApplicationSettings(), exc)
 
 
 def load_startup_aliases(
     store: ArtistAliasSettingsStore,
 ) -> StartupAliasSettings:
+    """Compatibility startup helper for existing alias-only callers."""
+
     try:
         return StartupAliasSettings(store.load())
-    except ArtistAliasSettingsError as exc:
+    except ApplicationSettingsError as exc:
         return StartupAliasSettings((), exc)

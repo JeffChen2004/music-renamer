@@ -68,7 +68,7 @@ def test_valid_save_load_and_unicode_round_trip(tmp_path: Path) -> None:
     assert "トゲナシトゲアリ" in text
     assert "\\u" not in text
     document = json.loads(text)
-    assert document["schema_version"] == SETTINGS_SCHEMA_VERSION == 1
+    assert document["schema_version"] == SETTINGS_SCHEMA_VERSION == 2
     assert document["artist_aliases"] == [
         {
             "source": "GIRLS BAND CRY Channel",
@@ -79,6 +79,7 @@ def test_valid_save_load_and_unicode_round_trip(tmp_path: Path) -> None:
             "target": "TOGENASHI TOGEARI",
         },
     ]
+    assert document["title_cleanup_rules"] == []
 
 
 def test_serialization_is_deterministic(tmp_path: Path) -> None:
@@ -110,7 +111,7 @@ def test_malformed_json_is_not_treated_as_empty_or_overwritten(
 def test_unsupported_schema_version_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     path.write_text(
-        json.dumps({"schema_version": 2, "artist_aliases": []}),
+        json.dumps({"schema_version": 3, "artist_aliases": []}),
         encoding="utf-8",
     )
 
