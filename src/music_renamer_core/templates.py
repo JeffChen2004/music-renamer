@@ -177,6 +177,239 @@ class TemplateValidationResult:
     issues: tuple[TemplateValidationIssue, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _RequiredFragment:
+    source: str
+    referenced_fields: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _OptionalSegment:
+    source: str
+    referenced_fields: tuple[str, ...]
+
+
+_TemplateFragment = _RequiredFragment | _OptionalSegment
+
+
+@dataclass(frozen=True, slots=True)
+class _ParsedTemplate:
+    fragments: tuple[_TemplateFragment, ...]
+    used_fields: tuple[str, ...]
+    has_stable_base: bool
+    issues: tuple[TemplateValidationIssue, ...]
+
+
+_ASCII_WHITESPACE = " \t\r\n\f\v"
+
+
+def _issue(code: str, message: str) -> TemplateValidationIssue:
+    return TemplateValidationIssue(code=code, message=message)
+
+
+def _analyze_fragment(
+    source: str,
+) -> tuple[tuple[str, ...], bool, TemplateValidationIssue | None]:
+    referenced_fields: list[str] = []
+    has_stable_content = False
+    try:
+        for literal_text, field_name, format_spec, conversion in Formatter().parse(
+            source
+        ):
+            if literal_text.strip():
+                has_stable_content = True
+            if field_name is None:
+                continue
+            if not field_name or field_name not in _ALLOWED_FIELDS:
+                if "[" in field_name or "]" in field_name:
+                    code = "unsupported_index_access"
+                elif "." in field_name:
+                    code = "unsupported_attribute_access"
+                else:
+                    code = "unknown_placeholder"
+                return (), has_stable_content, _issue(
+                    code,
+                    f"Unknown placeholder: {field_name!r}",
+                )
+            if conversion:
+                return (), has_stable_content, _issue(
+                    "unsupported_conversion",
+                    "Format specs and conversions are not supported",
+                )
+            if format_spec:
+                return (), has_stable_content, _issue(
+                    "unsupported_format_spec",
+                    "Format specs and conversions are not supported",
+                )
+            referenced_fields.append(field_name)
+            has_stable_content = True
+    except ValueError as exc:
+        return (), has_stable_content, _issue(
+            "malformed_template",
+            f"Invalid template: {exc}",
+        )
+
+    return (
+        tuple(dict.fromkeys(referenced_fields)),
+        has_stable_content,
+        None,
+    )
+
+
+def _parse_optional_template(pattern: str) -> _ParsedTemplate:
+    """Parse the private optional-segment grammar without enabling it publicly."""
+
+    raw_fragments: list[tuple[bool, str]] = []
+    buffer: list[str] = []
+    optional_buffer: list[str] | None = None
+    index = 0
+
+    def append_text(text: str) -> None:
+        target = optional_buffer if optional_buffer is not None else buffer
+        target.append(text)
+
+    def finish_required_fragment() -> None:
+        if buffer:
+            raw_fragments.append((False, "".join(buffer)))
+            buffer.clear()
+
+    while index < len(pattern):
+        if pattern.startswith("{{", index) or pattern.startswith("}}", index):
+            append_text(pattern[index : index + 2])
+            index += 2
+            continue
+
+        if not pattern.startswith("{%", index):
+            append_text(pattern[index])
+            index += 1
+            continue
+
+        directive_end = pattern.find("%}", index + 2)
+        if directive_end < 0:
+            return _ParsedTemplate(
+                fragments=(),
+                used_fields=(),
+                has_stable_base=False,
+                issues=(
+                    _issue(
+                        "malformed_optional_syntax",
+                        "Optional directive is missing its closing '%}'",
+                    ),
+                ),
+            )
+
+        directive_source = pattern[index + 2 : directive_end]
+        directive = directive_source.strip(_ASCII_WHITESPACE)
+        if directive not in {"optional", "endoptional"}:
+            return _ParsedTemplate(
+                fragments=(),
+                used_fields=(),
+                has_stable_base=False,
+                issues=(
+                    _issue(
+                        "malformed_optional_syntax",
+                        f"Unsupported optional directive: {directive_source!r}",
+                    ),
+                ),
+            )
+
+        if directive == "optional":
+            if optional_buffer is not None:
+                return _ParsedTemplate(
+                    fragments=(),
+                    used_fields=(),
+                    has_stable_base=False,
+                    issues=(
+                        _issue(
+                            "nested_optional_not_supported",
+                            "Nested optional segments are not supported",
+                        ),
+                    ),
+                )
+            finish_required_fragment()
+            optional_buffer = []
+        else:
+            if optional_buffer is None:
+                return _ParsedTemplate(
+                    fragments=(),
+                    used_fields=(),
+                    has_stable_base=False,
+                    issues=(
+                        _issue(
+                            "unexpected_optional_end",
+                            "Optional closing directive has no matching opening directive",
+                        ),
+                    ),
+                )
+            raw_fragments.append((True, "".join(optional_buffer)))
+            optional_buffer = None
+
+        index = directive_end + 2
+
+    if optional_buffer is not None:
+        return _ParsedTemplate(
+            fragments=(),
+            used_fields=(),
+            has_stable_base=False,
+            issues=(
+                _issue(
+                    "unterminated_optional_segment",
+                    "Optional segment has no closing directive",
+                ),
+            ),
+        )
+    finish_required_fragment()
+
+    fragments: list[_TemplateFragment] = []
+    used_fields: list[str] = []
+    has_stable_base = False
+    for is_optional, source in raw_fragments:
+        referenced_fields, has_stable_content, fragment_issue = (
+            _analyze_fragment(source)
+        )
+        if fragment_issue is not None:
+            return _ParsedTemplate(
+                fragments=tuple(fragments),
+                used_fields=tuple(dict.fromkeys(used_fields)),
+                has_stable_base=has_stable_base,
+                issues=(fragment_issue,),
+            )
+        if is_optional and not referenced_fields:
+            return _ParsedTemplate(
+                fragments=tuple(fragments),
+                used_fields=tuple(dict.fromkeys(used_fields)),
+                has_stable_base=has_stable_base,
+                issues=(
+                    _issue(
+                        "optional_segment_no_placeholder",
+                        "Optional segment must contain at least one placeholder",
+                    ),
+                ),
+            )
+
+        fragment_type = _OptionalSegment if is_optional else _RequiredFragment
+        fragments.append(fragment_type(source, referenced_fields))
+        used_fields.extend(referenced_fields)
+        if not is_optional and has_stable_content:
+            has_stable_base = True
+
+    issues: tuple[TemplateValidationIssue, ...] = ()
+    if not has_stable_base:
+        issues = (
+            _issue(
+                "optional_template_has_no_base",
+                "Template must retain required content when optional segments are omitted",
+            ),
+        )
+
+    return _ParsedTemplate(
+        fragments=tuple(fragments),
+        used_fields=tuple(dict.fromkeys(used_fields)),
+        has_stable_base=has_stable_base,
+        issues=issues,
+    )
+
+
 def _invalid_result(code: str, message: str) -> TemplateValidationResult:
     return TemplateValidationResult(
         is_valid=False,

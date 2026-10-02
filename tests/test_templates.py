@@ -342,3 +342,202 @@ def test_invalid_result_preserves_template_error_contract(pattern: str) -> None:
     assert not validate_filename_template(pattern).is_valid
     with pytest.raises(TemplateError):
         FilenameTemplate(pattern)
+
+
+def test_private_parser_preserves_required_and_optional_fragment_order() -> None:
+    parsed = template_module._parse_optional_template(
+        "【{artist}】 {title}{% optional %} [{album}]{% endoptional %} tail"
+    )
+
+    assert parsed.issues == ()
+    assert parsed.has_stable_base
+    assert parsed.used_fields == ("artist", "title", "album")
+    assert parsed.fragments == (
+        template_module._RequiredFragment(
+            "【{artist}】 {title}", ("artist", "title")
+        ),
+        template_module._OptionalSegment(" [{album}]", ("album",)),
+        template_module._RequiredFragment(" tail", ()),
+    )
+
+
+def test_private_parser_accepts_adjacent_optional_segments() -> None:
+    parsed = template_module._parse_optional_template(
+        "{title}"
+        "{% optional %} [{album}]{% endoptional %}"
+        "{% optional %} ({date}){% endoptional %}"
+    )
+
+    assert parsed.issues == ()
+    assert parsed.fragments == (
+        template_module._RequiredFragment("{title}", ("title",)),
+        template_module._OptionalSegment(" [{album}]", ("album",)),
+        template_module._OptionalSegment(" ({date})", ("date",)),
+    )
+
+
+def test_private_parser_extracts_multifield_dependencies_and_deduplicates() -> None:
+    parsed = template_module._parse_optional_template(
+        "{artist} - {title}"
+        "{% optional %} [{album} - {date} - {album}]{% endoptional %}"
+        " - {artist}"
+    )
+
+    assert parsed.issues == ()
+    assert parsed.used_fields == ("artist", "title", "album", "date")
+    assert parsed.fragments[1].referenced_fields == ("album", "date")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "expected_source", "expected_fields"),
+    [
+        (
+            "{title} {{% optional %}} {album}",
+            "{title} {{% optional %}} {album}",
+            ("title", "album"),
+        ),
+        (
+            "{title}{% optional %} {{{album}}}{% endoptional %}",
+            " {{{album}}}",
+            ("album",),
+        ),
+    ],
+)
+def test_private_parser_preserves_escaped_directives_and_literal_braces(
+    pattern: str, expected_source: str, expected_fields: tuple[str, ...]
+) -> None:
+    parsed = template_module._parse_optional_template(pattern)
+
+    assert parsed.issues == ()
+    matching_fragment = parsed.fragments[-1]
+    assert matching_fragment.source == expected_source
+    assert matching_fragment.referenced_fields == expected_fields
+
+
+@pytest.mark.parametrize(
+    ("pattern", "issue_code"),
+    [
+        ("{title}{% optional", "malformed_optional_syntax"),
+        ("{title}{% maybe %}{album}", "malformed_optional_syntax"),
+        ("{title}{% endoptional %}", "unexpected_optional_end"),
+        (
+            "{title}{% optional %}{album}",
+            "unterminated_optional_segment",
+        ),
+        (
+            "{title}{% optional %}A{% optional %}{album}"
+            "{% endoptional %}{% endoptional %}",
+            "nested_optional_not_supported",
+        ),
+        (
+            "{title}{% optional %} [bonus]{% endoptional %}",
+            "optional_segment_no_placeholder",
+        ),
+        (
+            "{% optional %}{album}{% endoptional %}",
+            "optional_template_has_no_base",
+        ),
+    ],
+)
+def test_private_parser_returns_structured_grammar_issues(
+    pattern: str, issue_code: str
+) -> None:
+    parsed = template_module._parse_optional_template(pattern)
+
+    assert len(parsed.issues) == 1
+    assert parsed.issues[0].code == issue_code
+    assert parsed.issues[0].message
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "{title}{% optional %} ({album}){% endoptional %}",
+        "Track{% optional %} - {album}{% endoptional %}",
+    ],
+)
+def test_private_parser_detects_stable_base(pattern: str) -> None:
+    parsed = template_module._parse_optional_template(pattern)
+
+    assert parsed.has_stable_base
+    assert parsed.issues == ()
+
+
+@pytest.mark.parametrize(
+    ("pattern", "issue_code"),
+    [
+        (
+            "{title}{% optional %} {unknown}{% endoptional %}",
+            "unknown_placeholder",
+        ),
+        (
+            "{title}{% optional %} {album:>10}{% endoptional %}",
+            "unsupported_format_spec",
+        ),
+        (
+            "{title}{% optional %} {album!r}{% endoptional %}",
+            "unsupported_conversion",
+        ),
+        (
+            "{title}{% optional %} {album.name}{% endoptional %}",
+            "unsupported_attribute_access",
+        ),
+        (
+            "{title}{% optional %} {album[0]}{% endoptional %}",
+            "unsupported_index_access",
+        ),
+        (
+            "{title}{% optional %} {album{% endoptional %}",
+            "malformed_template",
+        ),
+    ],
+)
+def test_private_parser_reuses_formatter_fragment_validation(
+    pattern: str, issue_code: str
+) -> None:
+    parsed = template_module._parse_optional_template(pattern)
+
+    assert len(parsed.issues) == 1
+    assert parsed.issues[0].code == issue_code
+
+
+def test_private_parser_accepts_ascii_whitespace_inside_directives() -> None:
+    parsed = template_module._parse_optional_template(
+        "{title}{%\t optional \r\n%} ({album}){%  endoptional\v %}"
+    )
+
+    assert parsed.issues == ()
+    assert parsed.used_fields == ("title", "album")
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "【{artist}】 {title}",
+        "[{artist}]",
+        "({artist})",
+        "「{title}」",
+        "『{title}』",
+        "{{literal}} {title}",
+    ],
+)
+def test_private_parser_preserves_existing_template_compatibility(
+    pattern: str,
+) -> None:
+    parsed = template_module._parse_optional_template(pattern)
+
+    assert parsed.issues == ()
+    assert parsed.fragments == (
+        template_module._RequiredFragment(pattern, parsed.used_fields),
+    )
+
+
+def test_optional_syntax_remains_rejected_by_public_validation_and_renderer() -> None:
+    pattern = "{title}{% optional %} ({album}){% endoptional %}"
+
+    result = validate_filename_template(pattern)
+
+    assert not result.is_valid
+    assert result.issues[0].code == "unknown_placeholder"
+    with pytest.raises(TemplateError):
+        FilenameTemplate(pattern)
