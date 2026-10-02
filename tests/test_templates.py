@@ -1,12 +1,16 @@
-from dataclasses import fields
+from dataclasses import dataclass, fields
 
 import pytest
 
+import music_renamer_core.templates as template_module
 from music_renamer_core import (
     FilenameTemplate,
     MissingTemplateValueError,
     SUPPORTED_TEMPLATE_FIELDS,
+    TEMPLATE_FIELD_DEFINITIONS,
     TemplateError,
+    TemplateFieldDefinition,
+    TemplateFieldSource,
     TemplateValidationIssue,
     TemplateValidationResult,
     TrackMetadata,
@@ -63,11 +67,81 @@ EXPECTED_TEMPLATE_FIELDS = (
 )
 
 
-def test_supported_field_catalog_is_complete_ordered_and_schema_derived() -> None:
+def test_supported_field_catalog_is_complete_ordered_and_explicit() -> None:
     assert SUPPORTED_TEMPLATE_FIELDS == EXPECTED_TEMPLATE_FIELDS
     assert SUPPORTED_TEMPLATE_FIELDS == tuple(
-        field.name for field in fields(TrackMetadata)
+        definition.name for definition in TEMPLATE_FIELD_DEFINITIONS
     )
+
+
+def test_template_field_catalog_is_unique_and_targets_metadata_attributes() -> None:
+    metadata_attributes = {field.name for field in fields(TrackMetadata)}
+    names = [definition.name for definition in TEMPLATE_FIELD_DEFINITIONS]
+
+    assert len(TEMPLATE_FIELD_DEFINITIONS) == 16
+    assert len(names) == len(set(names))
+    assert all(
+        definition.source is TemplateFieldSource.METADATA
+        for definition in TEMPLATE_FIELD_DEFINITIONS
+    )
+    assert all(
+        definition.attribute in metadata_attributes
+        for definition in TEMPLATE_FIELD_DEFINITIONS
+    )
+
+
+def test_track_metadata_like_field_does_not_auto_register(monkeypatch) -> None:
+    @dataclass(frozen=True)
+    class FutureTrackMetadata:
+        future_catalog_field: str | None = None
+
+    assert "future_catalog_field" in {
+        field.name for field in fields(FutureTrackMetadata)
+    }
+
+    monkeypatch.setattr(template_module, "TrackMetadata", FutureTrackMetadata)
+
+    assert "future_catalog_field" not in SUPPORTED_TEMPLATE_FIELDS
+    assert not validate_filename_template("{future_catalog_field}").is_valid
+
+
+def test_unknown_derived_like_field_remains_invalid() -> None:
+    assert not validate_filename_template("{version}").is_valid
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        (
+            TemplateFieldDefinition(
+                "title", TemplateFieldSource.METADATA, "title"
+            ),
+            TemplateFieldDefinition(
+                "title", TemplateFieldSource.METADATA, "artist"
+            ),
+        ),
+        (
+            TemplateFieldDefinition(
+                "Bad-Name", TemplateFieldSource.METADATA, "title"
+            ),
+        ),
+        (
+            TemplateFieldDefinition(
+                "future_field", TemplateFieldSource.METADATA, "missing"
+            ),
+        ),
+        (
+            TemplateFieldDefinition(
+                "version", TemplateFieldSource.DERIVED, "version"
+            ),
+        ),
+    ],
+)
+def test_invalid_catalog_definitions_fail_fast(
+    definitions: tuple[TemplateFieldDefinition, ...],
+) -> None:
+    with pytest.raises(ValueError):
+        template_module._validate_template_field_definitions(definitions)
 
 
 @pytest.mark.parametrize(

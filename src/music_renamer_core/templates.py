@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, fields
+from enum import Enum
 from string import Formatter
 
 from .models import TrackMetadata
@@ -18,7 +20,109 @@ class MissingTemplateValueError(TemplateError):
         super().__init__("Missing metadata: " + ", ".join(missing_fields))
 
 
-SUPPORTED_TEMPLATE_FIELDS = tuple(field.name for field in fields(TrackMetadata))
+class TemplateFieldSource(Enum):
+    """Source namespace for a public filename-template field."""
+
+    METADATA = "metadata"
+    DERIVED = "derived"
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateFieldDefinition:
+    """Explicit public definition of a filename-template field."""
+
+    name: str
+    source: TemplateFieldSource
+    attribute: str
+
+
+TEMPLATE_FIELD_DEFINITIONS = (
+    TemplateFieldDefinition("title", TemplateFieldSource.METADATA, "title"),
+    TemplateFieldDefinition("artist", TemplateFieldSource.METADATA, "artist"),
+    TemplateFieldDefinition("album", TemplateFieldSource.METADATA, "album"),
+    TemplateFieldDefinition(
+        "track_number", TemplateFieldSource.METADATA, "track_number"
+    ),
+    TemplateFieldDefinition("date", TemplateFieldSource.METADATA, "date"),
+    TemplateFieldDefinition(
+        "youtube_id", TemplateFieldSource.METADATA, "youtube_id"
+    ),
+    TemplateFieldDefinition(
+        "source_url", TemplateFieldSource.METADATA, "source_url"
+    ),
+    TemplateFieldDefinition(
+        "playlist_title", TemplateFieldSource.METADATA, "playlist_title"
+    ),
+    TemplateFieldDefinition(
+        "playlist_index", TemplateFieldSource.METADATA, "playlist_index"
+    ),
+    TemplateFieldDefinition(
+        "playlist_id", TemplateFieldSource.METADATA, "playlist_id"
+    ),
+    TemplateFieldDefinition(
+        "source_format_id", TemplateFieldSource.METADATA, "source_format_id"
+    ),
+    TemplateFieldDefinition(
+        "source_codec", TemplateFieldSource.METADATA, "source_codec"
+    ),
+    TemplateFieldDefinition(
+        "source_abr", TemplateFieldSource.METADATA, "source_abr"
+    ),
+    TemplateFieldDefinition(
+        "source_client", TemplateFieldSource.METADATA, "source_client"
+    ),
+    TemplateFieldDefinition(
+        "source_quality", TemplateFieldSource.METADATA, "source_quality"
+    ),
+    TemplateFieldDefinition(
+        "download_date", TemplateFieldSource.METADATA, "download_date"
+    ),
+)
+
+
+_TEMPLATE_FIELD_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+def _validate_template_field_definitions(
+    definitions: tuple[TemplateFieldDefinition, ...],
+) -> None:
+    metadata_attributes = {field.name for field in fields(TrackMetadata)}
+    seen_names: set[str] = set()
+
+    for definition in definitions:
+        if not isinstance(definition, TemplateFieldDefinition):
+            raise TypeError("template field catalog entries must be definitions")
+        if not _TEMPLATE_FIELD_NAME_PATTERN.fullmatch(definition.name):
+            raise ValueError(
+                f"invalid template field name: {definition.name!r}"
+            )
+        if definition.name in seen_names:
+            raise ValueError(
+                f"duplicate template field name: {definition.name!r}"
+            )
+        seen_names.add(definition.name)
+
+        if definition.source is TemplateFieldSource.METADATA:
+            if definition.attribute not in metadata_attributes:
+                raise ValueError(
+                    "unknown TrackMetadata attribute for template field "
+                    f"{definition.name!r}: {definition.attribute!r}"
+                )
+        elif definition.source is TemplateFieldSource.DERIVED:
+            raise ValueError(
+                "derived template fields require a derived-field model"
+            )
+        else:
+            raise ValueError(
+                f"invalid source for template field {definition.name!r}"
+            )
+
+
+_validate_template_field_definitions(TEMPLATE_FIELD_DEFINITIONS)
+
+SUPPORTED_TEMPLATE_FIELDS = tuple(
+    definition.name for definition in TEMPLATE_FIELD_DEFINITIONS
+)
 _ALLOWED_FIELDS = frozenset(SUPPORTED_TEMPLATE_FIELDS)
 
 
