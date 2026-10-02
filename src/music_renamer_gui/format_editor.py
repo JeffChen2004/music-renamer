@@ -30,6 +30,14 @@ COMMON_TEMPLATE_FIELDS = (
     "playlist_index",
 )
 
+BRACKET_PAIRS = (
+    ("【 】", "【", "】"),
+    ("[ ]", "[", "]"),
+    ("( )", "(", ")"),
+    ("「 」", "「", "」"),
+    ("『 』", "『", "』"),
+)
+
 FIELD_LABELS = {
     "artist": "藝人",
     "title": "標題",
@@ -70,6 +78,7 @@ class FilenameFormatEditor(QWidget):
         self.template_edit.setPlaceholderText("檔名格式")
         self.validation_label = QLabel()
         self.field_buttons: dict[str, QPushButton] = {}
+        self.bracket_buttons: dict[str, QPushButton] = {}
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -91,6 +100,18 @@ class FilenameFormatEditor(QWidget):
             ),
         )
         root_layout.addLayout(common_layout)
+
+        bracket_layout = QHBoxLayout()
+        bracket_layout.addWidget(QLabel("常用括號："))
+        for label, opening, closing in BRACKET_PAIRS:
+            button = QPushButton(label)
+            button.clicked.connect(
+                partial(self.insert_brackets, opening, closing)
+            )
+            self.bracket_buttons[opening + closing] = button
+            bracket_layout.addWidget(button)
+        bracket_layout.addStretch(1)
+        root_layout.addLayout(bracket_layout)
 
         self.more_fields_button = QPushButton("更多欄位…")
         self.more_fields_button.setCheckable(True)
@@ -139,6 +160,36 @@ class FilenameFormatEditor(QWidget):
         self.template_edit.insert("{" + field_name + "}")
         self.template_edit.setFocus()
 
+    def insert_brackets(self, opening: str, closing: str) -> None:
+        text = self.template_edit.text()
+        selection_start = self.template_edit.selectionStart()
+        if selection_start >= 0:
+            selected = self.template_edit.selectedText()
+            selection_end = selection_start + len(selected)
+            updated = (
+                text[:selection_start]
+                + opening
+                + selected
+                + closing
+                + text[selection_end:]
+            )
+            cursor_position = (
+                selection_start + len(opening) + len(selected) + len(closing)
+            )
+        else:
+            insertion_point = self.template_edit.cursorPosition()
+            updated = (
+                text[:insertion_point]
+                + opening
+                + closing
+                + text[insertion_point:]
+            )
+            cursor_position = insertion_point + len(opening)
+
+        self.template_edit.setText(updated)
+        self.template_edit.setCursorPosition(cursor_position)
+        self.template_edit.setFocus()
+
     def set_validation(self, validation: TemplateValidationResult) -> None:
         if validation.is_valid:
             self.validation_label.setText("格式有效")
@@ -159,4 +210,6 @@ class FilenameFormatEditor(QWidget):
         self.template_edit.setEnabled(enabled)
         self.more_fields_button.setEnabled(enabled)
         for button in self.field_buttons.values():
+            button.setEnabled(enabled)
+        for button in self.bracket_buttons.values():
             button.setEnabled(enabled)

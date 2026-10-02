@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLineEdit
 
 from music_renamer_core import (
+    ExecutionResult,
     SUPPORTED_TEMPLATE_FIELDS,
     RenamePlan,
     RenamePlanItem,
     RenameStatus,
+    TransactionOutcome,
 )
 from music_renamer_gui.controller import ApplicationController
 from music_renamer_gui.main_window import MainWindow
@@ -69,6 +75,82 @@ def test_field_button_replaces_selection(qtbot) -> None:
 
     assert window.template_edit.text() == "before {title} after"
     assert window.template_edit.cursorPosition() == len("before {title}")
+
+
+@pytest.mark.parametrize(
+    ("pair", "expected"),
+    [
+        ("【】", "A【】B"),
+        ("[]", "A[]B"),
+        ("()", "A()B"),
+        ("「」", "A「」B"),
+        ("『』", "A『』B"),
+    ],
+)
+def test_bracket_button_inserts_pair_at_cursor_with_cursor_inside(
+    qtbot,
+    pair: str,
+    expected: str,
+) -> None:
+    window = MainWindow(ApplicationController())
+    qtbot.addWidget(window)
+    window.template_edit.setText("AB")
+    window.template_edit.setCursorPosition(1)
+
+    qtbot.mouseClick(
+        window.format_editor.bracket_buttons[pair],
+        Qt.MouseButton.LeftButton,
+    )
+
+    assert window.template_edit.text() == expected
+    assert window.template_edit.cursorPosition() == 2
+
+
+def test_bracket_button_wraps_selection_and_returns_focus(
+    qtbot,
+    monkeypatch,
+) -> None:
+    window = MainWindow(ApplicationController())
+    qtbot.addWidget(window)
+    focused_widgets = []
+    original_set_focus = QLineEdit.setFocus
+
+    def record_focus(widget, *args) -> None:
+        focused_widgets.append(widget)
+        original_set_focus(widget, *args)
+
+    monkeypatch.setattr(QLineEdit, "setFocus", record_focus)
+    window.template_edit.setText("before {artist} after")
+    selection_start = len("before ")
+    window.template_edit.setSelection(selection_start, len("{artist}"))
+
+    qtbot.mouseClick(
+        window.format_editor.bracket_buttons["【】"],
+        Qt.MouseButton.LeftButton,
+    )
+
+    assert window.template_edit.text() == "before 【{artist}】 after"
+    assert window.template_edit.cursorPosition() == len("before 【{artist}】")
+    assert window.template_edit.selectedText() == ""
+    assert focused_widgets[-1] is window.template_edit
+
+
+def test_square_brackets_are_literal_and_keep_core_validation_valid(qtbot) -> None:
+    controller = ApplicationController()
+    window = MainWindow(controller)
+    qtbot.addWidget(window)
+    window.template_edit.setText("{artist}")
+    window.template_edit.setCursorPosition(len("{artist}"))
+
+    qtbot.mouseClick(
+        window.format_editor.bracket_buttons["[]"],
+        Qt.MouseButton.LeftButton,
+    )
+
+    assert controller.template_text == "{artist}[]"
+    assert controller.template_validation.is_valid
+    assert window.template_validation_label.text() == "格式有效"
+    assert "{}" not in window.format_editor.bracket_buttons
 
 
 def test_inline_validation_uses_controller_core_result(qtbot, tmp_path) -> None:
@@ -138,6 +220,54 @@ def test_template_edit_clears_preview_without_creating_gui_plan(qtbot, tmp_path)
     assert window.preview_model.rowCount() == 0
     assert window.summary_label.text() == "尚無預覽"
     assert not window.rename_button.isEnabled()
+
+
+def test_bracket_insertion_uses_existing_invalidation_and_preserves_undo(
+    qtbot,
+    tmp_path,
+) -> None:
+    controller = ApplicationController()
+    controller.select_folder(tmp_path)
+    controller.set_template_text("{artist}")
+    plan = RenamePlan(
+        (
+            RenamePlanItem(
+                source_path=tmp_path / "old.opus",
+                destination_path=tmp_path / "new.opus",
+                metadata=None,
+                status=RenameStatus.READY,
+            ),
+        )
+    )
+    controller.accept_plan(plan, revision=controller.input_revision)
+    now = datetime.now(timezone.utc)
+    execution = ExecutionResult(
+        uuid4(),
+        plan.plan_id,
+        now,
+        now,
+        TransactionOutcome.SUCCEEDED,
+        (),
+    )
+    controller.record_execution_result(execution)
+    revision = controller.input_revision
+    window = MainWindow(controller)
+    qtbot.addWidget(window)
+    window.template_edit.setCursorPosition(0)
+
+    qtbot.mouseClick(
+        window.format_editor.bracket_buttons["()"],
+        Qt.MouseButton.LeftButton,
+    )
+
+    assert controller.template_text == "(){artist}"
+    assert controller.template_validation.is_valid
+    assert controller.input_revision == revision + 1
+    assert controller.active_plan is None
+    assert window.preview_model.rowCount() == 0
+    assert not window.rename_button.isEnabled()
+    assert controller.undoable_execution is execution
+    assert window.undo_button.isEnabled()
 
 
 class _CapturingScanRunner:
