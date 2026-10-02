@@ -60,12 +60,14 @@ from .planner import RenamePlanner
 from .preflight import preflight
 from .sanitization import sanitize_windows_stem
 from .templates import (
+    DerivedTemplateFields,
     FilenameTemplate,
     MissingTemplateValueError,
     SUPPORTED_TEMPLATE_FIELDS,
     TEMPLATE_FIELD_DEFINITIONS,
     TemplateFieldDefinition,
     TemplateFieldSource,
+    TemplateContext,
     TemplateError,
     TemplateValidationIssue,
     TemplateValidationResult,
@@ -76,6 +78,7 @@ __all__ = [
     "DependencyKind",
     "CompensationState",
     "ExecutionResult",
+    "DerivedTemplateFields",
     "FileSystem",
     "FileIdentityError",
     "FileIdentitySnapshot",
@@ -112,6 +115,7 @@ __all__ = [
     "TEMPLATE_FIELD_DEFINITIONS",
     "TemplateFieldDefinition",
     "TemplateFieldSource",
+    "TemplateContext",
     "TemplateError",
     "TemplateValidationIssue",
     "TemplateValidationResult",

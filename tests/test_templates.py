@@ -1,9 +1,10 @@
-from dataclasses import dataclass, fields
+from dataclasses import FrozenInstanceError, dataclass, fields
 
 import pytest
 
 import music_renamer_core.templates as template_module
 from music_renamer_core import (
+    DerivedTemplateFields,
     FilenameTemplate,
     MissingTemplateValueError,
     SUPPORTED_TEMPLATE_FIELDS,
@@ -11,6 +12,7 @@ from music_renamer_core import (
     TemplateError,
     TemplateFieldDefinition,
     TemplateFieldSource,
+    TemplateContext,
     TemplateValidationIssue,
     TemplateValidationResult,
     TrackMetadata,
@@ -23,6 +25,111 @@ def test_template_rendering() -> None:
     metadata = TrackMetadata(title="アイドル", artist="YOASOBI")
 
     assert template.render(metadata) == "YOASOBI - アイドル"
+
+
+def test_render_context_is_canonical_for_all_existing_fields() -> None:
+    values = {
+        field_name: f"value-{field_name}"
+        for field_name in EXPECTED_TEMPLATE_FIELDS
+    }
+    metadata = TrackMetadata(**values)
+    template = FilenameTemplate(
+        " | ".join(f"{{{field_name}}}" for field_name in EXPECTED_TEMPLATE_FIELDS)
+    )
+
+    assert template.render(metadata) == template.render_context(
+        TemplateContext(metadata=metadata)
+    )
+
+
+def test_render_and_render_context_preserve_unicode_output() -> None:
+    metadata = TrackMetadata(title="アイドル", artist="YOASOBI")
+    template = FilenameTemplate("【{artist}】 {title}")
+
+    assert template.render(metadata) == "【YOASOBI】 アイドル"
+    assert template.render_context(TemplateContext(metadata=metadata)) == (
+        "【YOASOBI】 アイドル"
+    )
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "【{artist}】",
+        "[{artist}]",
+        "({artist})",
+        "「{title}」",
+        "『{title}』",
+        "{{ }} {title}",
+    ],
+)
+def test_render_paths_preserve_brackets_and_literal_braces(pattern: str) -> None:
+    metadata = TrackMetadata(title="曲", artist="歌手")
+    template = FilenameTemplate(pattern)
+
+    assert template.render(metadata) == template.render_context(
+        TemplateContext(metadata=metadata)
+    )
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        TrackMetadata(title="Song"),
+        TrackMetadata(artist="Artist"),
+        TrackMetadata(),
+    ],
+)
+def test_render_paths_preserve_missing_value_errors(
+    metadata: TrackMetadata,
+) -> None:
+    template = FilenameTemplate()
+
+    with pytest.raises(MissingTemplateValueError) as metadata_error:
+        template.render(metadata)
+    with pytest.raises(MissingTemplateValueError) as context_error:
+        template.render_context(TemplateContext(metadata=metadata))
+
+    assert context_error.value.missing_fields == metadata_error.value.missing_fields
+    assert str(context_error.value) == str(metadata_error.value)
+
+
+def test_template_context_is_immutable_and_has_deterministic_equality() -> None:
+    metadata = TrackMetadata(title="Song", artist="Artist")
+    first = TemplateContext(metadata=metadata)
+    second = TemplateContext(metadata=metadata)
+
+    assert first == second
+    assert repr(first) == repr(second)
+    assert first.derived == DerivedTemplateFields()
+    assert first.metadata is metadata
+    assert metadata == TrackMetadata(title="Song", artist="Artist")
+    with pytest.raises(FrozenInstanceError):
+        first.metadata = TrackMetadata()
+    with pytest.raises((FrozenInstanceError, TypeError)):
+        first.derived.version = "Live"
+
+
+def test_template_context_rejects_arbitrary_mapping_injection() -> None:
+    with pytest.raises(TypeError, match="derived must be DerivedTemplateFields"):
+        TemplateContext(
+            metadata=TrackMetadata(),
+            derived={"version": "Live"},  # type: ignore[arg-type]
+        )
+
+
+def test_context_resolution_uses_only_registered_catalog_fields() -> None:
+    values = {
+        field_name: f"value-{field_name}"
+        for field_name in EXPECTED_TEMPLATE_FIELDS
+    }
+    context = TemplateContext(metadata=TrackMetadata(**values))
+
+    assert template_module._resolve_template_values(context) == values
+    assert set(template_module._resolve_template_values(context)) == set(
+        SUPPORTED_TEMPLATE_FIELDS
+    )
+    assert not hasattr(context, "values")
 
 
 @pytest.mark.parametrize(

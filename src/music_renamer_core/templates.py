@@ -28,6 +28,25 @@ class TemplateFieldSource(Enum):
 
 
 @dataclass(frozen=True, slots=True)
+class DerivedTemplateFields:
+    """Typed container reserved for future derived template fields."""
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateContext:
+    """Immutable values available to filename-template rendering."""
+
+    metadata: TrackMetadata
+    derived: DerivedTemplateFields = field(default_factory=DerivedTemplateFields)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.metadata, TrackMetadata):
+            raise TypeError("metadata must be TrackMetadata")
+        if not isinstance(self.derived, DerivedTemplateFields):
+            raise TypeError("derived must be DerivedTemplateFields")
+
+
+@dataclass(frozen=True, slots=True)
 class TemplateFieldDefinition:
     """Explicit public definition of a filename-template field."""
 
@@ -86,7 +105,14 @@ _TEMPLATE_FIELD_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 def _validate_template_field_definitions(
     definitions: tuple[TemplateFieldDefinition, ...],
 ) -> None:
-    metadata_attributes = {field.name for field in fields(TrackMetadata)}
+    source_attributes = {
+        TemplateFieldSource.METADATA: {
+            field.name for field in fields(TrackMetadata)
+        },
+        TemplateFieldSource.DERIVED: {
+            field.name for field in fields(DerivedTemplateFields)
+        },
+    }
     seen_names: set[str] = set()
 
     for definition in definitions:
@@ -102,19 +128,14 @@ def _validate_template_field_definitions(
             )
         seen_names.add(definition.name)
 
-        if definition.source is TemplateFieldSource.METADATA:
-            if definition.attribute not in metadata_attributes:
-                raise ValueError(
-                    "unknown TrackMetadata attribute for template field "
-                    f"{definition.name!r}: {definition.attribute!r}"
-                )
-        elif definition.source is TemplateFieldSource.DERIVED:
-            raise ValueError(
-                "derived template fields require a derived-field model"
-            )
-        else:
+        if definition.source not in source_attributes:
             raise ValueError(
                 f"invalid source for template field {definition.name!r}"
+            )
+        if definition.attribute not in source_attributes[definition.source]:
+            raise ValueError(
+                f"unknown {definition.source.value} attribute for template field "
+                f"{definition.name!r}: {definition.attribute!r}"
             )
 
 
@@ -124,6 +145,23 @@ SUPPORTED_TEMPLATE_FIELDS = tuple(
     definition.name for definition in TEMPLATE_FIELD_DEFINITIONS
 )
 _ALLOWED_FIELDS = frozenset(SUPPORTED_TEMPLATE_FIELDS)
+
+
+def _resolve_template_values(
+    context: TemplateContext,
+) -> dict[str, str | None]:
+    values: dict[str, str | None] = {}
+    for definition in TEMPLATE_FIELD_DEFINITIONS:
+        if definition.source is TemplateFieldSource.METADATA:
+            source = context.metadata
+        elif definition.source is TemplateFieldSource.DERIVED:
+            source = context.derived
+        else:
+            raise ValueError(
+                f"invalid source for template field {definition.name!r}"
+            )
+        values[definition.name] = getattr(source, definition.attribute)
+    return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,9 +260,12 @@ class FilenameTemplate:
         return self._used_fields
 
     def render(self, metadata: TrackMetadata) -> str:
-        values = metadata.template_values()
+        return self.render_context(TemplateContext(metadata=metadata))
+
+    def render_context(self, context: TemplateContext) -> str:
+        values = _resolve_template_values(context)
         missing = tuple(
-            field for field in self.used_fields if values.get(field) in (None, "")
+            field for field in self.used_fields if values[field] in (None, "")
         )
         if missing:
             raise MissingTemplateValueError(missing)
