@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QPushButton,
-    QTableView,
     QVBoxLayout,
     QWidget,
 )
@@ -27,6 +26,7 @@ from .alias_editor import ArtistAliasDialog
 from .controller import ApplicationController, BusyTask, PreflightDisposition
 from .dialogs import DialogService, QtDialogService
 from .format_editor import FilenameFormatEditor
+from .preview_table import PreviewTableView
 from .settings import ArtistAliasSettingsWriter, TitleCleanupSettingsWriter
 from .table_model import PreviewTableModel
 from .title_cleanup_editor import TitleCleanupDialog
@@ -80,10 +80,9 @@ class MainWindow(QMainWindow):
         self.title_cleanup_button = QPushButton("標題清理…")
 
         self.preview_model = PreviewTableModel()
-        self.preview_table = QTableView()
+        self.preview_table = PreviewTableView()
         self.preview_table.setModel(self.preview_model)
         self.preview_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.preview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.preview_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Interactive
         )
