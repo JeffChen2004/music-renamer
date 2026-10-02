@@ -38,7 +38,7 @@ from .pathing import (
     windows_path_key,
 )
 from .sanitization import sanitize_windows_stem
-from .templates import FilenameTemplate, TemplateError
+from .templates import FilenameTemplate, TemplateContext, TemplateError
 
 
 class MetadataReader(Protocol):
@@ -136,7 +136,8 @@ class RenamePlanner:
             )
 
         try:
-            rendered_stem = self.template.render(resolution.effective_metadata)
+            context = TemplateContext(metadata=resolution.effective_metadata)
+            rendered_stem = self.template.render_context(context)
             sanitized_stem = sanitize_windows_stem(rendered_stem)
         except (TemplateError, ValueError) as exc:
             return self._error_item(

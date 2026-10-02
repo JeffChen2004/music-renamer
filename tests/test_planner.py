@@ -1,6 +1,14 @@
 from pathlib import Path
 
-from music_renamer_core import RenamePlanner, RenameStatus, TrackMetadata
+from music_renamer_core import (
+    DerivedTemplateFields,
+    FilenameTemplate,
+    MetadataResolution,
+    RenamePlanner,
+    RenameStatus,
+    TemplateContext,
+    TrackMetadata,
+)
 
 
 class FakeReader:
@@ -9,6 +17,54 @@ class FakeReader:
 
     def read(self, path: str | Path) -> TrackMetadata:
         return self.metadata_by_name[Path(path).name]
+
+
+def test_planner_renders_effective_metadata_through_template_context(
+    tmp_path: Path, monkeypatch
+) -> None:
+    class EffectiveMetadataNormalizer:
+        def resolve(self, metadata: TrackMetadata) -> MetadataResolution:
+            effective = TrackMetadata(
+                artist="TOGENASHI TOGEARI",
+                title=metadata.title,
+            )
+            return MetadataResolution(metadata, effective)
+
+    source = tmp_path / "source.opus"
+    source.write_bytes(b"source")
+    raw = TrackMetadata(artist="GIRLS BAND CRY Channel", title="arrow")
+    contexts: list[TemplateContext] = []
+    original_render_context = FilenameTemplate.render_context
+
+    def record_context(
+        template: FilenameTemplate, context: TemplateContext
+    ) -> str:
+        contexts.append(context)
+        return original_render_context(template, context)
+
+    def reject_legacy_render(
+        template: FilenameTemplate, metadata: TrackMetadata
+    ) -> str:
+        raise AssertionError("Planner must not call FilenameTemplate.render()")
+
+    monkeypatch.setattr(FilenameTemplate, "render_context", record_context)
+    monkeypatch.setattr(FilenameTemplate, "render", reject_legacy_render)
+
+    item = RenamePlanner(
+        "【{artist}】 {title}",
+        reader=FakeReader({source.name: raw}),
+        normalizer=EffectiveMetadataNormalizer(),
+    ).plan([source]).items[0]
+
+    assert item.destination_path == tmp_path / "【TOGENASHI TOGEARI】 arrow.opus"
+    assert item.metadata is raw
+    assert item.effective_metadata is contexts[0].metadata
+    assert contexts == [
+        TemplateContext(
+            metadata=item.effective_metadata,
+            derived=DerivedTemplateFields(),
+        )
+    ]
 
 
 def test_planner_preserves_extension_and_is_dry_run(tmp_path: Path) -> None:
