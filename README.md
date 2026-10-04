@@ -10,7 +10,7 @@ Music Renamer v0.4.0 是一套以 metadata 為基礎的音樂檔案重新命名�
 - 以 `MetadataNormalizationPipeline` 保留 raw metadata，並另外產生供規劃使用的 effective metadata 與 transformation trace。
 - 支援明確、完全相符的 Artist Alias 規則，將 raw artist 對應至使用者指定的 canonical artist；不會進行模糊比對或自動移除 `- Topic`。
 - 支援依宣告順序執行、完全相符的 Title Cleanup `Remove Prefix` 與 `Remove Suffix` 規則；未命中時維持原值，清理成空標題時則安全地將該項目標記為錯誤。
-- 提供 Core-backed filename template validation。template 欄位是必要值；任何使用到但缺少的 metadata 都會使該項目成為錯誤。
+- 提供 Core-backed filename template validation，包含 required placeholder 與 optional segment；完整語法與欄位見 [`docs/templates.md`](docs/templates.md)。
 - 依 effective metadata 與 filename template 產生使用絕對路徑的 `RenamePlan`，並保留原始音訊副檔名。
 - 清理 Windows 不允許的檔名字元，同時保留原始副檔名。
 - 建立來源檔案 identity snapshot，並在執行前驗證來源是否仍為規劃時的檔案。
@@ -27,7 +27,7 @@ Music Renamer v0.4.0 是一套以 metadata 為基礎的音樂檔案重新命名�
 - PySide6 桌面 GUI。
 - 選擇單一資料夾。
 - 非遞迴探索資料夾第一層的 `.opus` 與 `.m4a` 檔案。
-- 使用檔名格式編輯器輸入 template；預設為 `{artist} - {title}`，可點擊欄位按鈕插入 placeholder，並即時顯示 Core validation 結果。
+- 使用檔名格式編輯器輸入 template；預設為 `{artist} - {title}`，可點擊欄位按鈕插入 placeholder，並即時顯示 Core validation 結果。完整 template 行為見 [`docs/templates.md`](docs/templates.md)。
 - 支援 Unicode 裝飾，例如 `【{artist}】 {title}`；副檔名由 Core 自動保留，不需也不應寫入 template。
 - 使用藝人別名編輯器建立、編輯、移除並持久化明確的 raw artist → canonical artist 規則。
 - 使用標題清理編輯器建立、編輯、移除、排序並持久化 exact prefix/suffix 規則。
@@ -146,8 +146,8 @@ Windows GUI 設定儲存於：
 - Rollback 與 Undo compensation 都是 best-effort，可能無法完整恢復。
 - Runtime identity 會在可用時使用 device/file ID，並搭配檔案大小與奈秒精度修改時間；尚未提供 SHA-256 runtime identity mode。
 - 外部修改、移動、替換或刪除檔案可能使 Undo 被拒絕；原始來源路徑被無關檔案占用時也會拒絕 Undo。
-- Template 使用到的 metadata 欄位若缺失，該項目會成為錯誤；不會以空字串代替。
-- Template 不支援 optional segment、條件語法或 derived fields。
+- Template 的 required placeholder 缺值時，該項目會成為錯誤；optional segment 內任一欄位缺值時則省略整段。Template 不會以空字串或其他欄位自動 fallback；完整規則見 [`docs/templates.md`](docs/templates.md)。
+- Template engine 支援已註冊的 derived fields，但目前標準 Planner／GUI 不會自動產生 derived values。
 - Artist Alias 僅使用使用者建立的明確、完全相符規則；不提供模糊藝人比對，也不會自動清理 `- Topic`。
 - Title Cleanup 僅支援完全相符的 prefix/suffix，並依宣告順序執行；不支援 regex、條件規則或 quoted-title extraction。
 - Normalization 只影響重新命名規劃；不會改寫 embedded metadata。
@@ -155,14 +155,14 @@ Windows GUI 設定儲存於：
 ## 未來 Roadmap
 
 - 更豐富但仍可預測的標題 parsing／extraction。
-- `TemplateContext` 與 derived template fields。
+- 將 derived context producer 正式整合至 Planner 與 GUI。
 - Metadata 品質評估與 filename fallback parser。
 - 選用的 YouTube lookup 與 AI resolution。
 - 與 YouTube Audio Downloader 共用核心邏輯或直接整合。
 - Persistent transaction journal、跨程式重啟 Undo 與 crash recovery。
 - 視需求擴充更多音訊格式、遞迴音樂庫管理、逐列選取、installer，以及長時間操作的 progress／cancellation。
 
-Roadmap 項目均尚未實作；目前版本不包含 regex、title extraction、YouTube lookup、AI 或 Downloader integration。
+上述 roadmap 能力尚未整合至目前 GUI；標準 Planner／GUI 不包含具體 title-extraction patterns、YouTube lookup、AI 或 Downloader integration。
 
 ## 架構與責任邊界
 
@@ -175,6 +175,7 @@ Metadata Reader
    ├ ArtistAliasNormalizer
    └ TitleCleanupNormalizer
 → MetadataResolution / effective metadata
+→ TemplateContext（目前 Planner 僅提供 effective metadata）
 → FilenameTemplate
 → Windows filename sanitization
 → RenamePlanner
