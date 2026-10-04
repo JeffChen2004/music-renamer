@@ -1,5 +1,11 @@
 """Public API for Music Renamer Core."""
 
+from .context_resolution import (
+    DerivedFieldTrace,
+    IdentityTemplateContextResolver,
+    TemplateContextResolution,
+    TemplateContextResolver,
+)
 from .identity import FileIdentityError, capture_file_identity
 from .executor import RenameExecutor
 from .filesystem import FileSystem, LocalFileSystem, RenamePhase
@@ -75,6 +81,10 @@ from .templates import (
 )
 
 __all__ = [
+    "DerivedFieldTrace",
+    "IdentityTemplateContextResolver",
+    "TemplateContextResolution",
+    "TemplateContextResolver",
     "DependencyKind",
     "CompensationState",
     "ExecutionResult",
