@@ -38,6 +38,9 @@ BRACKET_PAIRS = (
     ("『 』", "『", "』"),
 )
 
+OPTIONAL_OPENING = "{% optional %}"
+OPTIONAL_CLOSING = "{% endoptional %}"
+
 FIELD_LABELS = {
     "artist": "藝人",
     "title": "標題",
@@ -66,6 +69,12 @@ _ISSUE_MESSAGES = {
     "unsupported_conversion": "不支援欄位轉換。",
     "unsupported_attribute_access": "不支援欄位屬性存取。",
     "unsupported_index_access": "不支援欄位索引存取。",
+    "malformed_optional_syntax": "Optional 語法格式不正確。",
+    "unexpected_optional_end": "發現多餘的 Optional 結束標記。",
+    "unterminated_optional_segment": "Optional 區段沒有正確結束。",
+    "nested_optional_not_supported": "Optional 區段目前不支援巢狀使用。",
+    "optional_segment_no_placeholder": "Optional 區段內至少需要一個欄位。",
+    "optional_template_has_no_base": "檔名格式不能只有 Optional 區段。",
 }
 
 
@@ -79,6 +88,12 @@ class FilenameFormatEditor(QWidget):
         self.validation_label = QLabel()
         self.field_buttons: dict[str, QPushButton] = {}
         self.bracket_buttons: dict[str, QPushButton] = {}
+        self.optional_button = QPushButton("Optional")
+        self.optional_button.setObjectName("template_optional_segment")
+        self.optional_button.setToolTip(
+            "將選取內容包成 Optional 區段；請一起選取前導空格、括號或分隔符號。"
+        )
+        self.optional_button.clicked.connect(self.insert_optional_segment)
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -110,6 +125,7 @@ class FilenameFormatEditor(QWidget):
             )
             self.bracket_buttons[opening + closing] = button
             bracket_layout.addWidget(button)
+        bracket_layout.addWidget(self.optional_button)
         bracket_layout.addStretch(1)
         root_layout.addLayout(bracket_layout)
 
@@ -135,7 +151,10 @@ class FilenameFormatEditor(QWidget):
         self.help_label = QLabel(
             "原始 .opus / .m4a 副檔名會自動保留。\n"
             "範例：{artist} - {title}  ·  【{artist}】 {title}  ·  "
-            "{track_number}. 【{artist}】 {title}"
+            "{track_number}. 【{artist}】 {title}\n"
+            "Optional：{title}{% optional %} ({album}){% endoptional %}  ·  "
+            "有專輯時為 Title (Album)，缺少專輯時為 Title。"
+            "請將前導空格、括號與分隔符號一起放入 Optional 區段。"
         )
         self.help_label.setWordWrap(True)
         root_layout.addWidget(self.help_label)
@@ -190,6 +209,39 @@ class FilenameFormatEditor(QWidget):
         self.template_edit.setCursorPosition(cursor_position)
         self.template_edit.setFocus()
 
+    def insert_optional_segment(self) -> None:
+        text = self.template_edit.text()
+        selection_start = self.template_edit.selectionStart()
+        if selection_start >= 0:
+            selected = self.template_edit.selectedText()
+            selection_end = selection_start + len(selected)
+            updated = (
+                text[:selection_start]
+                + OPTIONAL_OPENING
+                + selected
+                + OPTIONAL_CLOSING
+                + text[selection_end:]
+            )
+            cursor_position = (
+                selection_start
+                + len(OPTIONAL_OPENING)
+                + len(selected)
+                + len(OPTIONAL_CLOSING)
+            )
+        else:
+            insertion_point = self.template_edit.cursorPosition()
+            updated = (
+                text[:insertion_point]
+                + OPTIONAL_OPENING
+                + OPTIONAL_CLOSING
+                + text[insertion_point:]
+            )
+            cursor_position = insertion_point + len(OPTIONAL_OPENING)
+
+        self.template_edit.setText(updated)
+        self.template_edit.setCursorPosition(cursor_position)
+        self.template_edit.setFocus()
+
     def set_validation(self, validation: TemplateValidationResult) -> None:
         if validation.is_valid:
             self.validation_label.setText("格式有效")
@@ -213,3 +265,4 @@ class FilenameFormatEditor(QWidget):
             button.setEnabled(enabled)
         for button in self.bracket_buttons.values():
             button.setEnabled(enabled)
+        self.optional_button.setEnabled(enabled)
