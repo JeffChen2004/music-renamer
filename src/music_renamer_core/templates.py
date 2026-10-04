@@ -257,7 +257,7 @@ def _analyze_fragment(
 
 
 def _parse_optional_template(pattern: str) -> _ParsedTemplate:
-    """Parse the private optional-segment grammar without enabling it publicly."""
+    """Parse the private optional-segment grammar into an immutable AST."""
 
     raw_fragments: list[tuple[bool, str]] = []
     buffer: list[str] = []
@@ -425,48 +425,23 @@ def _validate_pattern(pattern: str) -> TemplateValidationResult:
             "Template must contain at least one metadata placeholder",
         )
 
-    used_fields: list[str] = []
-    try:
-        parsed = Formatter().parse(pattern)
-        for _, field_name, format_spec, conversion in parsed:
-            if field_name is None:
-                continue
-            if not field_name or field_name not in _ALLOWED_FIELDS:
-                if "[" in field_name or "]" in field_name:
-                    code = "unsupported_index_access"
-                elif "." in field_name:
-                    code = "unsupported_attribute_access"
-                else:
-                    code = "unknown_placeholder"
-                return _invalid_result(
-                    code,
-                    f"Unknown placeholder: {field_name!r}",
-                )
-            if conversion:
-                return _invalid_result(
-                    "unsupported_conversion",
-                    "Format specs and conversions are not supported",
-                )
-            if format_spec:
-                return _invalid_result(
-                    "unsupported_format_spec",
-                    "Format specs and conversions are not supported",
-                )
-            used_fields.append(field_name)
-    except ValueError as exc:
-        return _invalid_result(
-            "malformed_template",
-            f"Invalid template: {exc}",
-        )
+    return _validation_from_parsed(_parse_optional_template(pattern))
 
-    if not used_fields:
+
+def _validation_from_parsed(
+    parsed: _ParsedTemplate,
+) -> TemplateValidationResult:
+    if parsed.issues:
+        issue = parsed.issues[0]
+        return _invalid_result(issue.code, issue.message)
+    if not parsed.used_fields:
         return _invalid_result(
             "no_placeholder",
             "Template must contain at least one metadata placeholder",
         )
     return TemplateValidationResult(
         is_valid=True,
-        used_fields=tuple(dict.fromkeys(used_fields)),
+        used_fields=parsed.used_fields,
         issues=(),
     )
 
@@ -481,11 +456,20 @@ def validate_filename_template(pattern: str) -> TemplateValidationResult:
 class FilenameTemplate:
     pattern: str = "{artist} - {title}"
     _used_fields: tuple[str, ...] = field(init=False, repr=False)
+    _parsed_template: _ParsedTemplate = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        validation = _validate_pattern(self.pattern)
+        parsed = _parse_optional_template(self.pattern)
+        if not self.pattern.strip():
+            validation = _invalid_result(
+                "empty_template",
+                "Template must contain at least one metadata placeholder",
+            )
+        else:
+            validation = _validation_from_parsed(parsed)
         if not validation.is_valid:
             raise TemplateError(validation.issues[0].message)
+        object.__setattr__(self, "_parsed_template", parsed)
         object.__setattr__(self, "_used_fields", validation.used_fields)
 
     @property
@@ -497,9 +481,26 @@ class FilenameTemplate:
 
     def render_context(self, context: TemplateContext) -> str:
         values = _resolve_template_values(context)
+        required_fields = tuple(
+            dict.fromkeys(
+                field
+                for fragment in self._parsed_template.fragments
+                if isinstance(fragment, _RequiredFragment)
+                for field in fragment.referenced_fields
+            )
+        )
         missing = tuple(
-            field for field in self.used_fields if values[field] in (None, "")
+            field for field in required_fields if values[field] in (None, "")
         )
         if missing:
             raise MissingTemplateValueError(missing)
-        return self.pattern.format_map(values)
+
+        rendered_fragments: list[str] = []
+        for fragment in self._parsed_template.fragments:
+            if isinstance(fragment, _OptionalSegment) and any(
+                values[field] in (None, "")
+                for field in fragment.referenced_fields
+            ):
+                continue
+            rendered_fragments.append(fragment.source.format_map(values))
+        return "".join(rendered_fragments)

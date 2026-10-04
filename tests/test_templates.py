@@ -425,6 +425,14 @@ def test_private_parser_preserves_escaped_directives_and_literal_braces(
             "unterminated_optional_segment",
         ),
         (
+            "{title}{% optional",
+            "malformed_optional_syntax",
+        ),
+        (
+            "{title}{% endoptional %}",
+            "unexpected_optional_end",
+        ),
+        (
             "{title}{% optional %}A{% optional %}{album}"
             "{% endoptional %}{% endoptional %}",
             "nested_optional_not_supported",
@@ -532,12 +540,236 @@ def test_private_parser_preserves_existing_template_compatibility(
     )
 
 
-def test_optional_syntax_remains_rejected_by_public_validation_and_renderer() -> None:
+def test_optional_syntax_is_accepted_by_public_validation_and_renderer() -> None:
     pattern = "{title}{% optional %} ({album}){% endoptional %}"
 
     result = validate_filename_template(pattern)
 
+    assert result == TemplateValidationResult(
+        is_valid=True,
+        used_fields=("title", "album"),
+        issues=(),
+    )
+    assert FilenameTemplate(pattern).render(
+        TrackMetadata(title="Song", album="Album")
+    ) == "Song (Album)"
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "{title}{% optional %} ({album}){% endoptional %}",
+        "{title}{% optional %} ({album}){% endoptional %}"
+        "{% optional %} [{date}]{% endoptional %}",
+        "【{artist}】 {title}{% optional %} 「{album}」{% endoptional %}",
+    ],
+)
+def test_public_validation_accepts_valid_optional_templates(pattern: str) -> None:
+    result = validate_filename_template(pattern)
+
+    assert result.is_valid
+    assert result.issues == ()
+    assert FilenameTemplate(pattern).used_fields == result.used_fields
+
+
+@pytest.mark.parametrize(
+    ("pattern", "issue_code"),
+    [
+        (
+            "{title}{% optional %}A{% optional %}{album}"
+            "{% endoptional %}{% endoptional %}",
+            "nested_optional_not_supported",
+        ),
+        (
+            "{title}{% optional %}{album}",
+            "unterminated_optional_segment",
+        ),
+        (
+            "{title}{% optional %} (Cover){% endoptional %}",
+            "optional_segment_no_placeholder",
+        ),
+        (
+            "{% optional %}{album}{% endoptional %}",
+            "optional_template_has_no_base",
+        ),
+        (
+            "{title}{% optional %}{unknown}{% endoptional %}",
+            "unknown_placeholder",
+        ),
+        (
+            "{title}{% optional %}{album:>10}{% endoptional %}",
+            "unsupported_format_spec",
+        ),
+        (
+            "{title}{% optional %}{album!r}{% endoptional %}",
+            "unsupported_conversion",
+        ),
+        (
+            "{title}{% optional %}{album.name}{% endoptional %}",
+            "unsupported_attribute_access",
+        ),
+        (
+            "{title}{% optional %}{album[0]}{% endoptional %}",
+            "unsupported_index_access",
+        ),
+    ],
+)
+def test_public_validation_exposes_optional_issue_codes(
+    pattern: str, issue_code: str
+) -> None:
+    result = validate_filename_template(pattern)
+
+    assert not result.is_valid
+    assert result.used_fields == ()
+    assert result.issues[0].code == issue_code
+    with pytest.raises(TemplateError) as exc_info:
+        FilenameTemplate(pattern)
+    assert str(exc_info.value) == result.issues[0].message
+
+
+@pytest.mark.parametrize(
+    ("album", "expected"),
+    [
+        ("Album", "Song (Album)"),
+        (None, "Song"),
+        ("", "Song"),
+        (" ", "Song ( )"),
+    ],
+)
+def test_optional_segment_presence_uses_existing_missing_value_semantics(
+    album: str | None, expected: str
+) -> None:
+    template = FilenameTemplate(
+        "{title}{% optional %} ({album}){% endoptional %}"
+    )
+
+    assert template.render(TrackMetadata(title="Song", album=album)) == expected
+
+
+def test_required_missing_still_raises_and_optional_missing_does_not() -> None:
+    required = FilenameTemplate("{title} - {album}")
+    optional = FilenameTemplate(
+        "{title}{% optional %} - {album}{% endoptional %}"
+    )
+    metadata = TrackMetadata(title="Song")
+
+    with pytest.raises(MissingTemplateValueError) as exc_info:
+        required.render(metadata)
+
+    assert exc_info.value.missing_fields == ("album",)
+    assert str(exc_info.value) == "Missing metadata: album"
+    assert optional.render(metadata) == "Song"
+
+
+@pytest.mark.parametrize(
+    ("album", "date", "expected"),
+    [
+        ("Album", "2026", "Song [Album - 2026]"),
+        (None, "2026", "Song"),
+        ("Album", None, "Song"),
+        (None, None, "Song"),
+    ],
+)
+def test_multifield_optional_segment_is_all_or_nothing(
+    album: str | None, date: str | None, expected: str
+) -> None:
+    template = FilenameTemplate(
+        "{title}{% optional %} [{album} - {date}]{% endoptional %}"
+    )
+
+    assert template.render(
+        TrackMetadata(title="Song", album=album, date=date)
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    ("album", "date", "expected"),
+    [
+        ("Album", "2026", "Song (Album) [2026]"),
+        ("Album", None, "Song (Album)"),
+        (None, "2026", "Song [2026]"),
+        (None, None, "Song"),
+    ],
+)
+def test_multiple_optional_segments_are_evaluated_independently(
+    album: str | None, date: str | None, expected: str
+) -> None:
+    template = FilenameTemplate(
+        "{title}"
+        "{% optional %} ({album}){% endoptional %}"
+        "{% optional %} [{date}]{% endoptional %}"
+    )
+
+    assert template.render(
+        TrackMetadata(title="Song", album=album, date=date)
+    ) == expected
+
+
+def test_optional_used_fields_include_all_fields_in_first_seen_order() -> None:
+    pattern = (
+        "{artist}{% optional %}{album}{% endoptional %}{title}"
+        "{% optional %}{artist}{% endoptional %}"
+    )
+
+    result = validate_filename_template(pattern)
+
+    assert result.used_fields == ("artist", "album", "title")
+    assert FilenameTemplate(pattern).used_fields == result.used_fields
+
+
+def test_public_optional_rendering_preserves_escaped_braces() -> None:
+    escaped_directive = FilenameTemplate("{{% optional %}} {title}")
+    optional_braces = FilenameTemplate(
+        "{title}{% optional %} {{{album}}}{% endoptional %}"
+    )
+
+    assert escaped_directive.render(TrackMetadata(title="Song")) == (
+        "{% optional %} Song"
+    )
+    assert optional_braces.render(
+        TrackMetadata(title="Song", album="Album")
+    ) == "Song {Album}"
+    assert optional_braces.render(TrackMetadata(title="Song")) == "Song"
+
+
+def test_optional_render_and_render_context_remain_equivalent() -> None:
+    template = FilenameTemplate(
+        "【{artist}】 {title}{% optional %} [{album}]{% endoptional %}"
+    )
+    metadata = TrackMetadata(title="曲", artist="歌手", album="專輯")
+
+    assert template.render(metadata) == template.render_context(
+        TemplateContext(metadata=metadata)
+    )
+    assert template.render(metadata) == "【歌手】 曲 [專輯]"
+
+
+def test_filename_template_parses_once_and_reuses_saved_ast(monkeypatch) -> None:
+    real_parser = template_module._parse_optional_template
+    calls = 0
+
+    def counting_parser(pattern: str):
+        nonlocal calls
+        calls += 1
+        return real_parser(pattern)
+
+    monkeypatch.setattr(template_module, "_parse_optional_template", counting_parser)
+    template = FilenameTemplate(
+        "{title}{% optional %} ({album}){% endoptional %}"
+    )
+
+    assert calls == 1
+    assert template.render(TrackMetadata(title="Song", album="Album")) == (
+        "Song (Album)"
+    )
+    assert template.render(TrackMetadata(title="Song")) == "Song"
+    assert calls == 1
+
+
+def test_unknown_derived_field_remains_invalid_inside_optional_segment() -> None:
+    result = validate_filename_template(
+        "{title}{% optional %} ({version}){% endoptional %}"
+    )
+
     assert not result.is_valid
     assert result.issues[0].code == "unknown_placeholder"
-    with pytest.raises(TemplateError):
-        FilenameTemplate(pattern)
