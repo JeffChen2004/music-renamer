@@ -1,5 +1,12 @@
 """Public API for Music Renamer Core."""
 
+from .extraction import (
+    DerivedValueProposal,
+    ExtractionError,
+    ExtractionProposal,
+    RuleBasedTemplateContextResolver,
+    TitleExtractionRule,
+)
 from .context_resolution import (
     DerivedFieldTrace,
     IdentityTemplateContextResolver,
@@ -81,6 +88,11 @@ from .templates import (
 )
 
 __all__ = [
+    "DerivedValueProposal",
+    "ExtractionError",
+    "ExtractionProposal",
+    "RuleBasedTemplateContextResolver",
+    "TitleExtractionRule",
     "DerivedFieldTrace",
     "IdentityTemplateContextResolver",
     "TemplateContextResolution",
