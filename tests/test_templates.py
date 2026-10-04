@@ -125,7 +125,10 @@ def test_context_resolution_uses_only_registered_catalog_fields() -> None:
     }
     context = TemplateContext(metadata=TrackMetadata(**values))
 
-    assert template_module._resolve_template_values(context) == values
+    assert template_module._resolve_template_values(context) == {
+        **values,
+        **dict.fromkeys(EXPECTED_DERIVED_FIELDS),
+    }
     assert set(template_module._resolve_template_values(context)) == set(
         SUPPORTED_TEMPLATE_FIELDS
     )
@@ -173,9 +176,13 @@ EXPECTED_TEMPLATE_FIELDS = (
     "download_date",
 )
 
+EXPECTED_DERIVED_FIELDS = ("version", "performer", "media_type", "title_artist")
+
 
 def test_supported_field_catalog_is_complete_ordered_and_explicit() -> None:
-    assert SUPPORTED_TEMPLATE_FIELDS == EXPECTED_TEMPLATE_FIELDS
+    assert SUPPORTED_TEMPLATE_FIELDS == (
+        EXPECTED_TEMPLATE_FIELDS + EXPECTED_DERIVED_FIELDS
+    )
     assert SUPPORTED_TEMPLATE_FIELDS == tuple(
         definition.name for definition in TEMPLATE_FIELD_DEFINITIONS
     )
@@ -185,15 +192,15 @@ def test_template_field_catalog_is_unique_and_targets_metadata_attributes() -> N
     metadata_attributes = {field.name for field in fields(TrackMetadata)}
     names = [definition.name for definition in TEMPLATE_FIELD_DEFINITIONS]
 
-    assert len(TEMPLATE_FIELD_DEFINITIONS) == 16
+    assert len(TEMPLATE_FIELD_DEFINITIONS) == 20
     assert len(names) == len(set(names))
     assert all(
         definition.source is TemplateFieldSource.METADATA
-        for definition in TEMPLATE_FIELD_DEFINITIONS
+        for definition in TEMPLATE_FIELD_DEFINITIONS[:16]
     )
     assert all(
         definition.attribute in metadata_attributes
-        for definition in TEMPLATE_FIELD_DEFINITIONS
+        for definition in TEMPLATE_FIELD_DEFINITIONS[:16]
     )
 
 
@@ -213,7 +220,7 @@ def test_track_metadata_like_field_does_not_auto_register(monkeypatch) -> None:
 
 
 def test_unknown_derived_like_field_remains_invalid() -> None:
-    assert not validate_filename_template("{version}").is_valid
+    assert not validate_filename_template("{related_work}").is_valid
 
 
 @pytest.mark.parametrize(
@@ -239,7 +246,7 @@ def test_unknown_derived_like_field_remains_invalid() -> None:
         ),
         (
             TemplateFieldDefinition(
-                "version", TemplateFieldSource.DERIVED, "version"
+                "future_derived", TemplateFieldSource.DERIVED, "missing"
             ),
         ),
     ],
@@ -768,8 +775,118 @@ def test_filename_template_parses_once_and_reuses_saved_ast(monkeypatch) -> None
 
 def test_unknown_derived_field_remains_invalid_inside_optional_segment() -> None:
     result = validate_filename_template(
-        "{title}{% optional %} ({version}){% endoptional %}"
+        "{title}{% optional %} ({related_work}){% endoptional %}"
     )
 
     assert not result.is_valid
     assert result.issues[0].code == "unknown_placeholder"
+
+
+def test_derived_defaults_and_immutable_model_contract() -> None:
+    first = DerivedTemplateFields()
+    second = DerivedTemplateFields()
+    assert tuple(field.name for field in fields(first)) == EXPECTED_DERIVED_FIELDS
+    assert all(getattr(first, name) is None for name in EXPECTED_DERIVED_FIELDS)
+    assert first == second
+    assert repr(first) == repr(second)
+    assert not hasattr(first, "__dict__")
+    with pytest.raises(FrozenInstanceError):
+        first.version = "Cover"
+    with pytest.raises(TypeError):
+        DerivedTemplateFields(custom="value")
+
+
+@pytest.mark.parametrize("name", EXPECTED_DERIVED_FIELDS)
+@pytest.mark.parametrize("value", ["", " ", "\u3000", 1, False, {}, [], "x\x00", "x\n", "x\x7f"])
+def test_derived_model_rejects_invalid_values(name: str, value) -> None:
+    error_type = TypeError if not isinstance(value, str) else ValueError
+    with pytest.raises(error_type, match=name):
+        DerivedTemplateFields(**{name: value})
+
+
+@pytest.mark.parametrize("control", [chr(code) for code in range(32)] + [chr(127)])
+def test_derived_model_rejects_every_c0_control_and_del(control: str) -> None:
+    with pytest.raises(ValueError, match="version"):
+        DerivedTemplateFields(version="Cover" + control)
+
+
+@pytest.mark.parametrize("name", EXPECTED_DERIVED_FIELDS)
+def test_derived_values_preserve_unicode_spacing_and_filename_punctuation(name: str) -> None:
+    value = " Cafe\u0301 燈\u200d?/: "
+    derived = DerivedTemplateFields(**{name: value})
+    context = TemplateContext(metadata=TrackMetadata(), derived=derived)
+    assert getattr(derived, name) == value
+    assert FilenameTemplate("{" + name + "}").render_context(context) == value
+
+
+def test_derived_catalog_targets_typed_attributes_and_rejects_namespace_collision() -> None:
+    definitions = TEMPLATE_FIELD_DEFINITIONS[16:]
+    assert tuple(item.name for item in definitions) == EXPECTED_DERIVED_FIELDS
+    assert all(item.source is TemplateFieldSource.DERIVED for item in definitions)
+    assert all(item.attribute == item.name for item in definitions)
+    assert {item.attribute for item in definitions} == {
+        item.name for item in fields(DerivedTemplateFields)
+    }
+    with pytest.raises(ValueError, match="duplicate template field name"):
+        template_module._validate_template_field_definitions((
+            TemplateFieldDefinition("title", TemplateFieldSource.METADATA, "title"),
+            TemplateFieldDefinition("title", TemplateFieldSource.DERIVED, "title_artist"),
+        ))
+
+
+@pytest.mark.parametrize("name", EXPECTED_DERIVED_FIELDS)
+def test_required_derived_missing_and_legacy_render_semantics(name: str) -> None:
+    pattern = "{" + name + "}"
+    assert validate_filename_template(pattern).is_valid
+    template = FilenameTemplate(pattern)
+    with pytest.raises(MissingTemplateValueError) as error:
+        template.render_context(TemplateContext(metadata=TrackMetadata()))
+    assert error.value.missing_fields == (name,)
+    with pytest.raises(MissingTemplateValueError) as legacy_error:
+        template.render(TrackMetadata())
+    assert legacy_error.value.missing_fields == (name,)
+
+
+@pytest.mark.parametrize("name", EXPECTED_DERIVED_FIELDS)
+def test_optional_derived_missing_uses_existing_engine(name: str) -> None:
+    pattern = "{title}{% optional %} [{" + name + "}]{% endoptional %}"
+    assert FilenameTemplate(pattern).render(TrackMetadata(title="Song")) == "Song"
+
+
+def test_explicit_derived_context_resolves_all_fields_without_changing_artist() -> None:
+    metadata = TrackMetadata(title="パメラ", artist="Canonical")
+    derived = DerivedTemplateFields(
+        version="Cover", performer="燈", media_type="Official Live Video?",
+        title_artist="トゲナシトゲアリ",
+    )
+    template = FilenameTemplate("{artist}|{title}|{version}|{performer}|{media_type}|{title_artist}")
+    assert template.render_context(TemplateContext(metadata, derived)) == (
+        "Canonical|パメラ|Cover|燈|Official Live Video?|トゲナシトゲアリ"
+    )
+    assert metadata.artist == "Canonical"
+    assert DerivedTemplateFields(media_type="Official Live Video").version is None
+
+
+@pytest.mark.parametrize("performer,version,expected", [
+    ("燈", "Cover", "パメラ [燈 - Cover]"),
+    ("燈", None, "パメラ"),
+    (None, "Cover", "パメラ"),
+    (None, None, "パメラ"),
+])
+def test_multifield_derived_optional_keeps_all_or_nothing(performer, version, expected) -> None:
+    template = FilenameTemplate("{title}{% optional %} [{performer} - {version}]{% endoptional %}")
+    context = TemplateContext(TrackMetadata(title="パメラ"), DerivedTemplateFields(
+        performer=performer, version=version,
+    ))
+    assert template.render_context(context) == expected
+
+
+def test_explicit_version_and_performer_optional_examples() -> None:
+    context = TemplateContext(
+        TrackMetadata(title="パメラ"),
+        DerivedTemplateFields(version="Cover", performer="燈"),
+    )
+    assert FilenameTemplate("{title} ({version})").render_context(context) == "パメラ (Cover)"
+    assert FilenameTemplate(
+        "{title}{% optional %} covered by {performer}{% endoptional %}"
+    ).render_context(context) == "パメラ covered by 燈"

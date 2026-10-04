@@ -145,3 +145,33 @@ def test_sanitization_produces_warning(tmp_path: Path) -> None:
     assert item.status is RenameStatus.WARNING
     assert item.destination_path == tmp_path / "Artist_Name - Song_.opus"
     assert item.warnings
+
+
+def test_default_planner_omits_optional_derived_without_producing_values(tmp_path: Path) -> None:
+    source = tmp_path / "source.opus"
+    source.write_bytes(b"source")
+    metadata = TrackMetadata(title="Song", artist="Artist")
+    item = RenamePlanner(
+        "{artist} - {title}{% optional %} ({version}){% endoptional %}",
+        reader=FakeReader({source.name: metadata}),
+    ).plan([source]).items[0]
+
+    assert item.status is RenameStatus.READY
+    assert item.destination_path == tmp_path / "Artist - Song.opus"
+    assert item.warnings == ()
+    assert item.issues == ()
+    assert item.metadata is metadata
+    assert source.read_bytes() == b"source"
+
+
+def test_default_planner_required_derived_uses_existing_missing_error(tmp_path: Path) -> None:
+    source = tmp_path / "source.opus"
+    source.write_bytes(b"source")
+    item = RenamePlanner(
+        "{version}", reader=FakeReader({source.name: TrackMetadata(title="Song")}),
+    ).plan([source]).items[0]
+
+    assert item.status is RenameStatus.ERROR
+    assert item.destination_path is None
+    assert item.errors == ("Missing metadata: version",)
+    assert tuple(issue.code for issue in item.issues) == ("filename_generation_failed",)

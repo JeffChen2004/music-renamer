@@ -29,7 +29,32 @@ class TemplateFieldSource(Enum):
 
 @dataclass(frozen=True, slots=True)
 class DerivedTemplateFields:
-    """Typed container reserved for future derived template fields."""
+    """Semantic values explicitly supplied by a producer, without cleanup.
+
+    version is a song-version label stated in the title, not inferred from
+    a video label. performer is a title-stated performer, not an uploader or
+    inferred vocalist. media_type is a title-stated presentation label, not
+    a codec, container, MIME type, music version, or release format.
+    title_artist preserves artist text from the title; it is not canonical
+    artist metadata and is neither aliased nor applied to metadata.artist.
+    """
+
+    version: str | None = None
+    performer: str | None = None
+    media_type: str | None = None
+    title_artist: str | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("version", "performer", "media_type", "title_artist"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise TypeError(f"{name} must be str or None")
+            if not value or value.isspace():
+                raise ValueError(f"{name} must not be empty or whitespace-only")
+            if any(ord(character) < 32 or ord(character) == 127 for character in value):
+                raise ValueError(f"{name} must not contain C0 controls or DEL")
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +120,12 @@ TEMPLATE_FIELD_DEFINITIONS = (
     ),
     TemplateFieldDefinition(
         "download_date", TemplateFieldSource.METADATA, "download_date"
+    ),
+    TemplateFieldDefinition("version", TemplateFieldSource.DERIVED, "version"),
+    TemplateFieldDefinition("performer", TemplateFieldSource.DERIVED, "performer"),
+    TemplateFieldDefinition("media_type", TemplateFieldSource.DERIVED, "media_type"),
+    TemplateFieldDefinition(
+        "title_artist", TemplateFieldSource.DERIVED, "title_artist"
     ),
 )
 
