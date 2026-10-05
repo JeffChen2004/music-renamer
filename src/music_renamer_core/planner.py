@@ -8,6 +8,12 @@ from pathlib import Path
 from typing import Protocol, Sequence
 from uuid import UUID
 
+from .context_resolution import (
+    IdentityTemplateContextResolver,
+    TemplateContextResolution,
+    TemplateContextResolver,
+)
+from .extraction import ExtractionError
 from .identity import (
     FileIdentityError,
     capture_file_identity,
@@ -38,7 +44,7 @@ from .pathing import (
     windows_path_key,
 )
 from .sanitization import sanitize_windows_stem
-from .templates import FilenameTemplate, TemplateContext, TemplateError
+from .templates import FilenameTemplate, TemplateError
 
 
 class MetadataReader(Protocol):
@@ -52,10 +58,14 @@ class RenamePlanner:
         *,
         reader: MetadataReader | None = None,
         normalizer: MetadataNormalizer | None = None,
+        context_resolver: TemplateContextResolver | None = None,
     ) -> None:
         self.template = FilenameTemplate(template)
         self.reader = reader or MutagenMetadataReader()
         self.normalizer = normalizer or IdentityMetadataNormalizer()
+        self.context_resolver = (
+            IdentityTemplateContextResolver() if context_resolver is None else context_resolver
+        )
 
     def plan(self, paths: Sequence[str | Path]) -> RenamePlan:
         items = [self._plan_one(absolute_path(path)) for path in paths]
@@ -136,8 +146,27 @@ class RenamePlanner:
             )
 
         try:
-            context = TemplateContext(metadata=resolution.effective_metadata)
-            rendered_stem = self.template.render_context(context)
+            context_resolution = self.context_resolver.resolve(resolution)
+            if not isinstance(context_resolution, TemplateContextResolution):
+                raise TypeError("Context resolver must return TemplateContextResolution")
+            if context_resolution.metadata_resolution.raw_metadata is not metadata:
+                raise ValueError("Context resolver did not preserve the reader metadata as raw")
+        except ExtractionError as exc:
+            return self._error_item(
+                source, exc.code,
+                f"Extraction failed: {exc}; rules={exc.rule_ids}; field={exc.field_name}",
+                source, metadata=metadata, source_identity=identity_after,
+                resolution=resolution,
+            )
+        except (TypeError, ValueError) as exc:
+            return self._error_item(
+                source, "template_context_resolution_failed", str(exc), source,
+                metadata=metadata, source_identity=identity_after, resolution=resolution,
+            )
+
+        resolution = context_resolution.metadata_resolution
+        try:
+            rendered_stem = self.template.render_context(context_resolution.context)
             sanitized_stem = sanitize_windows_stem(rendered_stem)
         except (TemplateError, ValueError) as exc:
             return self._error_item(
@@ -148,6 +177,7 @@ class RenamePlanner:
                 metadata=metadata,
                 source_identity=identity_after,
                 resolution=resolution,
+                context_resolution=context_resolution,
             )
 
         destination = absolute_path(source.with_name(sanitized_stem + source.suffix))
@@ -164,6 +194,7 @@ class RenamePlanner:
                 source_identity=identity_after,
                 resolution=resolution,
                 warnings=warnings,
+                context_resolution=context_resolution,
             )
 
         status = RenameStatus.WARNING if warnings else RenameStatus.READY
@@ -175,6 +206,7 @@ class RenamePlanner:
             source_identity=identity_after,
             resolution=resolution,
             warnings=warnings,
+            context_resolution=context_resolution,
         )
 
     def _validate_sources(self, items: list[RenamePlanItem]) -> list[RenamePlanItem]:
@@ -340,6 +372,7 @@ class RenamePlanner:
         metadata: TrackMetadata | None = None,
         source_identity: FileIdentitySnapshot | None = None,
         resolution: MetadataResolution | None = None,
+        context_resolution: TemplateContextResolution | None = None,
     ) -> RenamePlanItem:
         item = RenamePlanItem(
             source_path=source,
@@ -348,6 +381,7 @@ class RenamePlanner:
             status=RenameStatus.ERROR,
             source_identity=source_identity,
             resolution=resolution,
+            context_resolution=context_resolution,
         )
         return RenamePlanner._add_error(item, code, message, path)
 

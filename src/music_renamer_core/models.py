@@ -6,7 +6,11 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
+
+if TYPE_CHECKING:
+    from .context_resolution import TemplateContextResolution
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +112,20 @@ class RenamePlanItem:
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
     issues: tuple[ValidationIssue, ...] = ()
+    context_resolution: TemplateContextResolution | None = None
 
     def __post_init__(self) -> None:
+        if self.context_resolution is not None:
+            # Local import avoids the context/model dependency cycle.
+            from .context_resolution import TemplateContextResolution
+
+            if not isinstance(self.context_resolution, TemplateContextResolution):
+                raise TypeError("context_resolution must be TemplateContextResolution")
+            final_resolution = self.context_resolution.metadata_resolution
+            if self.resolution is None:
+                object.__setattr__(self, "resolution", final_resolution)
+            elif self.resolution is not final_resolution:
+                raise ValueError("resolution must be the context's final metadata_resolution object")
         if (
             self.resolution is not None
             and self.metadata is not self.resolution.raw_metadata

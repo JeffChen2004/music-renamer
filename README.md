@@ -147,8 +147,8 @@ Windows GUI 設定儲存於：
 - Runtime identity 會在可用時使用 device/file ID，並搭配檔案大小與奈秒精度修改時間；尚未提供 SHA-256 runtime identity mode。
 - 外部修改、移動、替換或刪除檔案可能使 Undo 被拒絕；原始來源路徑被無關檔案占用時也會拒絕 Undo。
 - Template 的 required placeholder 缺值時，該項目會成為錯誤；optional segment 內任一欄位缺值時則省略整段。Template 不會以空字串或其他欄位自動 fallback；完整規則見 [`docs/templates.md`](docs/templates.md)。
-- Template engine 支援已註冊的 derived fields，但目前標準 Planner／GUI 不會自動產生 derived values。
-- 獨立 Core extraction API 提供 `JapaneseQuotedTitleRule(rule_id)`（單組 `Artist「Title」`）與 `TitleSlashArtistRule(rule_id)`（精確 `Title ⧸ Artist`，separator 左右各一個 ASCII space）。它們只向 `RuleBasedTemplateContextResolver` 提出 title 與 `title_artist`，保留 capture 原文與 provenance、不修改 metadata.artist；仍未整合至標準 Planner／GUI，不支援其他 separator、Cover/version 或任意 regex。
+- Template engine 支援已註冊的 derived fields。`RenamePlanner(context_resolver=...)` 可選用 Core resolver 產生 final effective metadata 與 derived values；未提供 resolver 時預設為 identity，GUI 目前仍未啟用 extraction。
+- Core extraction API 提供 `JapaneseQuotedTitleRule(rule_id)`（單組 `Artist「Title」`）與 `TitleSlashArtistRule(rule_id)`（精確 `Title ⧸ Artist`，separator 左右各一個 ASCII space）。它們只向 `RuleBasedTemplateContextResolver` 提出 title 與 `title_artist`，保留 capture 原文與 provenance、不修改 metadata.artist；可透過 Planner resolver injection 使用，GUI 尚未啟用，不支援其他 separator、Cover/version 或任意 regex。
 - Artist Alias 僅使用使用者建立的明確、完全相符規則；不提供模糊藝人比對，也不會自動清理 `- Topic`。
 - Title Cleanup 僅支援完全相符的 prefix/suffix，並依宣告順序執行；不支援 regex、條件規則或 quoted-title extraction。
 - Normalization 只影響重新命名規劃；不會改寫 embedded metadata。
@@ -156,14 +156,14 @@ Windows GUI 設定儲存於：
 ## 未來 Roadmap
 
 - 更豐富但仍可預測的標題 parsing／extraction。
-- 將 derived context producer 正式整合至 Planner 與 GUI。
+- 將 extraction 設定與 provenance presentation 整合至 GUI。
 - Metadata 品質評估與 filename fallback parser。
 - 選用的 YouTube lookup 與 AI resolution。
 - 與 YouTube Audio Downloader 共用核心邏輯或直接整合。
 - Persistent transaction journal、跨程式重啟 Undo 與 crash recovery。
 - 視需求擴充更多音訊格式、遞迴音樂庫管理、逐列選取、installer，以及長時間操作的 progress／cancellation。
 
-上述 roadmap 能力尚未整合至目前 GUI；標準 Planner／GUI 不包含具體 title-extraction patterns、YouTube lookup、AI 或 Downloader integration。
+上述 roadmap 能力尚未整合至目前 GUI；預設 Planner／GUI 不啟用 title extraction，亦不提供 YouTube lookup、AI 或 Downloader integration。
 
 ## 架構與責任邊界
 
@@ -176,10 +176,11 @@ Metadata Reader
    ├ ArtistAliasNormalizer
    └ TitleCleanupNormalizer
 → MetadataResolution / effective metadata
-→ TemplateContext（目前 Planner 僅提供 effective metadata）
-→ FilenameTemplate
+→ TemplateContextResolver（預設 IdentityTemplateContextResolver）
+→ TemplateContextResolution / final metadata、derived values、traces
+→ FilenameTemplate.render_context(context)
 → Windows filename sanitization
-→ RenamePlanner
+→ extension preservation / collision、dependency analysis / RenamePlan
 → preflight
 → RenameExecutor
 ```
@@ -196,6 +197,8 @@ ApplicationSettings
 ```
 
 GUI 只負責收集設定、呈現 Core 結果與要求執行。正式的 metadata normalization、檔名 render、sanitization、collision 判定與音訊 filesystem rename 都由 Core 處理。
+
+`RenamePlanItem.context_resolution` 保存成功 resolution 的 provenance（包括後續 rendering／collision 失敗的項目）；`metadata` 保留 raw reader object，`resolution`、`effective_metadata` 與 `transformations` 指向 final resolution。早期 metadata／normalization／resolver 失敗時不建立 fake context。此欄位只服務 preview／diagnostics，Executor／Undo 不使用 resolver 或重新計算檔名。Extraction structured errors 映射為單項 planning error，不中止其他項目的 planning；完整 plan 仍依既有安全檢查判定。
 
 ## 對外應用程式 API
 

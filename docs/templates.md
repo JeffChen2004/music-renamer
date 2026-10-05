@@ -136,16 +136,16 @@ Validation result 的 `used_fields` 依第一次出現的順序列出欄位並�
 
 ## 與 metadata/context resolution 的關係
 
-標準 planning 流程先執行 metadata normalization，再以 `MetadataResolution.effective_metadata` 建立 `TemplateContext`。因此 Artist Alias 與 Title Cleanup 的結果可供 metadata placeholders 使用；raw embedded metadata 仍保留在 resolution 中，template rendering 不會改寫音訊檔或 embedded metadata。
+標準 planning 流程先執行 metadata normalization，再由 `TemplateContextResolver` 產生 final `TemplateContextResolution`，以其 `context` 作為正式 rendering source。因此 Artist Alias、Title Cleanup 與選用 extraction 的 final 結果可供 placeholders 使用；raw embedded metadata 仍保留在 resolution 中，template rendering 不會改寫音訊檔或 embedded metadata。
 
-`TemplateContextResolution` 是 context producer 的 provenance contract：context 必須引用該 resolution 的 effective metadata，而每個非 `None` 的 derived field 必須有相符的 `DerivedFieldTrace`。`RuleBasedTemplateContextResolver` 可在 normalization 之後讀取 effective title snapshot、合併 producer proposals，並回傳 title transformation、derived values 與 traces；目前 repository 沒有內建具體 extraction patterns。
+`TemplateContextResolution` 是 context producer 的 provenance contract：context 必須引用該 resolution 的 effective metadata，而每個非 `None` 的 derived field 必須有相符的 `DerivedFieldTrace`。`RuleBasedTemplateContextResolver` 在 normalization 之後讀取固定 effective title snapshot、合併 proposals，並回傳 title transformation、derived values 與 traces。內建 `JapaneseQuotedTitleRule` 與 `TitleSlashArtistRule` 僅辨識精確 `Artist「Title」` 與 `Title ⧸ Artist`，提供 title 與 `title_artist`，不修改 metadata.artist。
 
-目前標準 `RenamePlanner`（也就是 GUI 使用的路徑）尚未接入 template context resolver；它建立的是只有 effective metadata、derived fields 全為 `None` 的 context。因此：
+`RenamePlanner(..., context_resolver=resolver)` 正式在 normalization 後呼叫 resolver，並只將其 `context` 傳給 `render_context()`。未指定 resolver 時使用 `IdentityTemplateContextResolver`，GUI 目前仍使用此 default：
 
 - metadata placeholders 可在 Planner/GUI 正常使用；
-- required derived placeholder 會因缺值而使項目成為錯誤；
-- optional segment 內的 derived placeholder 會讓該段省略；
-- 只有直接呼叫 `render_context()` 並提供有效 derived context 的 caller，才能 render derived values。
+- identity default 中，required derived placeholder 會因缺值而使項目成為錯誤；optional segment 內的 derived placeholder 會讓該段省略；
+- caller 注入有效 resolver 時，Planner 可正式 render 其 derived values，仍沿用相同 required／optional semantics；
+- plan item 的 `context_resolution` 保存 provenance，`resolution`／`effective_metadata`／`transformations` 使用同一份 final resolution，`metadata` 仍為 raw reader object。成功 resolution 後的 rendering／collision failure 也保留 context，早期失敗則為 `None`。
 
 `render(metadata)` 也是建立 metadata-only context 的 convenience method，不會自行產生 derived values。這個界線表示「derived placeholder 是受支援的 template syntax」，但不表示目前 GUI 會自動從標題產生 derived values。
 
