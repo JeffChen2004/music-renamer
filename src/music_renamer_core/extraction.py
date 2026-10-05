@@ -1,4 +1,4 @@
-"""Deterministic proposal merging, without concrete extraction patterns.
+"""Deterministic proposal merging and two fixed structural extraction rules.
 
 Rules inspect one normalization-after/extraction-before title snapshot. They
 do not receive metadata, other rules' outputs, rendering, or filesystem state.
@@ -127,6 +127,79 @@ class TitleExtractionRule(Protocol):
     def rule_id(self) -> str: ...
 
     def propose(self, source_title: str) -> ExtractionProposal | None: ...
+
+
+def _validate_concrete_rule_id(rule_id: str) -> None:
+    try:
+        _text(rule_id, "rule_id")
+    except ExtractionError as error:
+        raise ExtractionError(
+            "invalid_extraction_rule", "rule_id must be stable non-empty text",
+            rule_ids=(rule_id,) if isinstance(rule_id, str) else (),
+        ) from error
+
+
+@dataclass(frozen=True, slots=True)
+class JapaneseQuotedTitleRule:
+    """Match exactly artist「title」 with one quote pair ending the source.
+
+    Captures are preserved verbatim, including legal surrounding whitespace.
+    Invalid semantic captures raise a proposal error; ambiguous structures
+    return None. Only title and title_artist are proposed, never artist metadata.
+    """
+
+    rule_id: str
+
+    def __post_init__(self) -> None:
+        _validate_concrete_rule_id(self.rule_id)
+
+    def propose(self, source_title: str) -> ExtractionProposal | None:
+        if not isinstance(source_title, str):
+            raise ExtractionError(
+                "invalid_extraction_proposal", "source_title must be str",
+                rule_ids=(self.rule_id,),
+            )
+        if (
+            source_title.count("「") != 1 or source_title.count("」") != 1
+            or not source_title.endswith("」")
+        ):
+            return None
+        artist, _, quoted = source_title.partition("「")
+        return ExtractionProposal(
+            self.rule_id, "artist_quoted_title", source_title, quoted[:-1],
+            (DerivedValueProposal("title_artist", artist),),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TitleSlashArtistRule:
+    """Match title + one ASCII space + ⧸ + one ASCII space + artist.
+
+    Extra whitespace directly beside the delimiter is not accepted. Captures
+    are otherwise preserved verbatim; no slash lookalikes or other separators
+    are interpreted. Semantic capture validation belongs to proposal models.
+    """
+
+    rule_id: str
+
+    def __post_init__(self) -> None:
+        _validate_concrete_rule_id(self.rule_id)
+
+    def propose(self, source_title: str) -> ExtractionProposal | None:
+        if not isinstance(source_title, str):
+            raise ExtractionError(
+                "invalid_extraction_proposal", "source_title must be str",
+                rule_ids=(self.rule_id,),
+            )
+        if source_title.count("⧸") != 1 or " ⧸ " not in source_title:
+            return None
+        title, _, artist = source_title.partition(" ⧸ ")
+        if (title and title[-1].isspace()) or (artist and artist[0].isspace()):
+            return None
+        return ExtractionProposal(
+            self.rule_id, "title_slash_artist", source_title, title,
+            (DerivedValueProposal("title_artist", artist),),
+        )
 
 
 def _immutable_config(value: object, ancestors: frozenset[int] = frozenset()) -> bool:

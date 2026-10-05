@@ -4,7 +4,9 @@ from .extraction import (
     DerivedValueProposal,
     ExtractionError,
     ExtractionProposal,
+    JapaneseQuotedTitleRule,
     RuleBasedTemplateContextResolver,
+    TitleSlashArtistRule,
     TitleExtractionRule,
 )
 from .context_resolution import (
@@ -91,7 +93,9 @@ __all__ = [
     "DerivedValueProposal",
     "ExtractionError",
     "ExtractionProposal",
+    "JapaneseQuotedTitleRule",
     "RuleBasedTemplateContextResolver",
+    "TitleSlashArtistRule",
     "TitleExtractionRule",
     "DerivedFieldTrace",
     "IdentityTemplateContextResolver",
