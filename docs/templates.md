@@ -79,6 +79,8 @@ Derived value 必須由 context producer 明確提供。非 `None` 的值必須�
 
 ```text
 {title}{% optional %} ({album}){% endoptional %}
+【{artist}】 {title}{% optional %} ({version}){% endoptional %}
+{title}{% optional %} [{title_artist}]{% endoptional %}
 ```
 
 - Optional segment 內的所有 placeholder 都有值時，整段才會 render。
@@ -91,11 +93,15 @@ Derived value 必須由 context producer 明確提供。非 `None` 的值必須�
 
 Missing-value 判斷只把 `None` 與 `""` 視為缺值。Metadata field 的 whitespace-only 字串會被視為存在；derived fields 則在建立 `DerivedTemplateFields` 時就拒絕 whitespace-only 值。
 
+`[]` 只是 literal brackets，不是 optional syntax。最後一個例子有 `title_artist` 時會包含整段 ` [藝人文字]`，沒有值時整段省略，不留下 `[]`。`version` 範例不代表 built-in extraction 會產生 version；目前兩條規則只提供 `title_artist`。
+
 ## Required fields、缺值與 fallback
 
 Optional segment 之外的 placeholder 是 required field。任何 required field 是 `None` 或 `""` 時，render 會失敗並回報 `Missing metadata: ...`；標準 Planner 會把該項目標記為 `filename_generation_failed`，而不是以空字串代替。
 
 Template engine 沒有 implicit fallback、欄位別名或 filename parser。它不會自動以 uploader、來源檔名、其他 metadata field 或 derived field 補值。
+
+例如 required template `{title} - {title_artist}` 在 extraction no-match、`title_artist` 缺值時仍是 planning error，不會 fallback 空字串。
 
 ## Validation rules
 
@@ -150,6 +156,21 @@ GUI 的「標題擷取…」可獨立啟用 `Artist「Title」` 與 `Title ⧸ A
 - plan item 的 `context_resolution` 保存 provenance，`resolution`／`effective_metadata`／`transformations` 使用同一份 final resolution，`metadata` 仍為 raw reader object。成功 resolution 後的 rendering／collision failure 也保留 context，早期失敗則為 `None`。
 
 `render(metadata)` 也是建立 metadata-only context 的 convenience method，不會自行產生 derived values。這個界線表示「derived placeholder 是受支援的 template syntax」，但不表示目前 GUI 會自動從標題產生 derived values。
+
+## Built-in title extraction
+
+兩條規則皆採 exact／conservative matching，不進行 fuzzy matching 或 artist canonicalization；GUI 預設停用，需使用者明確啟用。
+
+- `Artist「Title」`：僅接受單組 `「」`，closing quote 必須位於結尾。例如 `トゲナシトゲアリ「偽りの理」` 提供 `title = 偽りの理`、`title_artist = トゲナシトゲアリ`。
+- `Title ⧸ Artist`：僅接受單一 `⧸`（U+29F8），separator 左右各一個 ASCII space，鄰接的額外空白不接受。例如 `名無声 ⧸ MyGO!!!!!` 提供 `title = 名無声`、`title_artist = MyGO!!!!!`；`/`、`／` 或多個 `⧸` 不視為同一格式。
+
+Capture 保留原文，不修剪或做 Unicode normalization；全空白／空值或含不允許控制字元的 capture 會被 semantic validation 拒絕。`title_artist` 不套用 Alias，也不覆寫 canonical `artist`。Extraction 發生於 Alias／Cleanup 之後、template rendering 與 sanitization 之前。
+
+啟用 slash rule 時，`{title}{% optional %} [{title_artist}]{% endoptional %}` 可產生 `名無声 [MyGO!!!!!].opus`；no-match 的 `Plain Song` 則產生 `Plain Song.opus`。
+
+目前沒有 `Artist - Title`、Cover／version、`Official Music Video`／media type、`covered by X` extraction，也沒有 arbitrary regex 或 GUI custom user rules。`version`、`performer`、`media_type` 是可供 context producer 明確提供的 template fields，不是已實作的 built-in extraction 能力。
+
+相同的 multi-source title-only proposals 可正確合併，但 `MetadataTransformation` 尚無法完整保存全部 source rule IDs；多個一致的 derived proposals 仍保留各自的 ordered traces。Rule order 不是 priority，衝突會整份拒絕 resolution。
 
 ## Filename sanitization 邊界
 

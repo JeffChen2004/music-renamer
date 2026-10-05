@@ -1,8 +1,15 @@
 # Music Renamer
 
-Music Renamer v0.4.0 是一套以 metadata 為基礎的音樂檔案重新命名工具。Core 可讀取 Opus 與 M4A 檔案的內嵌 metadata、依使用者明確設定的規則產生有效 metadata、建立安全的重新命名計畫，並在使用者核准後執行兩階段重新命名。選用的 PySide6 桌面 GUI 提供檔名格式、藝人別名與標題清理編輯器，以及資料夾掃描、預覽、Rename 和同一 session 內的 Undo。
+Music Renamer v0.5.0 是一套以 metadata 為基礎的音樂檔案重新命名工具。Core 可讀取 Opus 與 M4A 檔案的內嵌 metadata、依使用者明確設定的規則產生有效 metadata、建立安全的重新命名計畫，並在使用者核准後執行兩階段重新命名。選用的 PySide6 桌面 GUI 提供檔名格式、藝人別名、標題清理與標題擷取設定，以及資料夾掃描、provenance 預覽、Rename 和同一 session 內的 Undo。
 
 工具不會修改內嵌 metadata 或音訊內容。與 YouTube Audio Downloader 的 metadata 相容性 contract 記錄於 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md)；本專案不會 import 或依賴 Downloader 原始碼。
+
+## v0.5.0 更新摘要
+
+- 新增 optional template segments、`DerivedTemplateFields` 與 `version`、`performer`、`media_type`、`title_artist` placeholders；optional segments 也可引用 derived fields。
+- 新增兩條 deterministic title extraction 規則、GUI 啟用／停用設定與 provenance preview；目前 built-in rules 只提供 `title` 和 `title_artist`，不會自動擷取其他 derived fields。
+- Planner 正式透過 `TemplateContextResolver` 取得 final metadata、derived values 與 provenance；應用程式設定使用 schema v3。
+- 保留既有 Rename／Undo 安全邊界與 v1/v2 settings backward-load；extraction 預設停用，升級不會自動改變既有命名結果。
 
 ## Core 功能
 
@@ -11,6 +18,7 @@ Music Renamer v0.4.0 是一套以 metadata 為基礎的音樂檔案重新命名�
 - 支援明確、完全相符的 Artist Alias 規則，將 raw artist 對應至使用者指定的 canonical artist；不會進行模糊比對或自動移除 `- Topic`。
 - 支援依宣告順序執行、完全相符的 Title Cleanup `Remove Prefix` 與 `Remove Suffix` 規則；未命中時維持原值，清理成空標題時則安全地將該項目標記為錯誤。
 - 提供 Core-backed filename template validation，包含 required placeholder 與 optional segment；完整語法與欄位見 [`docs/templates.md`](docs/templates.md)。
+- 透過 `TemplateContextResolution` 保留 final effective metadata 與 derived provenance；可選用兩條 conservative extraction rules，且不改寫 raw metadata。
 - 依 effective metadata 與 filename template 產生使用絕對路徑的 `RenamePlan`，並保留原始音訊副檔名。
 - 清理 Windows 不允許的檔名字元，同時保留原始副檔名。
 - 建立來源檔案 identity snapshot，並在執行前驗證來源是否仍為規劃時的檔案。
@@ -79,9 +87,9 @@ py -m venv .venv
 基本使用流程：
 
 1. 選擇包含音樂檔案的資料夾。
-2. 確認或修改檔名格式，並視需要設定藝人別名與標題清理規則。
+2. 確認或修改檔名格式，並視需要設定藝人別名、標題清理與標題擷取規則（擷取預設停用）。
 3. 按下 **掃描 / 重新整理預覽**。
-4. 檢查每一列的狀態與原因。
+4. 檢查每一列的狀態與原因；hover 藝人／標題欄查看 Alias、Cleanup 與 Extraction provenance。
 5. 按下 **重新命名**，閱讀確認資訊後決定是否執行。
 6. 如有需要，使用 **復原** 還原同一 session 內最近一次成功的 GUI Rename。
 
@@ -121,6 +129,8 @@ Opus preview 會是：
 
 Artist Alias 與 Title Cleanup 都是使用者明確建立的規則，只影響 planning 使用的 effective metadata；檔案內的 embedded artist/title 不會被改寫。預設不從引號中抽取標題；使用者在「標題擷取…」明確啟用 `Artist「Title」` 後，上例可產生 `【TOGENASHI TOGEARI】 偽りの理.opus`，但不會猜測藝人或改寫 embedded metadata。
 
+明確啟用 `Title ⧸ Artist` 後，`名無声 ⧸ MyGO!!!!!` 可擷取成 `title = 名無声`、`title_artist = MyGO!!!!!`。若 embedded artist 是 `MyGO!!!!!`，同一 template 產生 `【MyGO!!!!!】 名無声.opus`。`title_artist` 只是標題中的藝人文字，不會覆寫 canonical artist。
+
 ## 應用程式設定
 
 Windows GUI 設定儲存於：
@@ -150,7 +160,7 @@ Scan 將開關保存於 immutable request snapshot，worker 不讀 GUI mutable s
 - 所有 Rename 與 Undo 都限於相同資料夾、相同 filesystem。
 - 僅支援 `.opus` 與 `.m4a`。
 - GUI 掃描不會遞迴子資料夾。
-- GUI 尚不支援逐列選取；可執行項目會以整批方式處理。
+- GUI 不支援只執行選取列的 Rename；可執行項目會以整批方式處理，table selection 僅供文字複製等 UI 操作。
 - 不提供 overwrite mode。
 - 不支援 symlink 或 Windows reparse point。
 - Undo 只存在於目前 process/session，且 GUI 只公開最近一次成功 Rename 的 Undo slot。
@@ -162,6 +172,8 @@ Scan 將開關保存於 immutable request snapshot，worker 不讀 GUI mutable s
 - Template 的 required placeholder 缺值時，該項目會成為錯誤；optional segment 內任一欄位缺值時則省略整段。Template 不會以空字串或其他欄位自動 fallback；完整規則見 [`docs/templates.md`](docs/templates.md)。
 - Template engine 支援已註冊的 derived fields。`RenamePlanner(context_resolver=...)` 可選用 Core resolver 產生 final effective metadata 與 derived values；未提供 resolver 時預設為 identity，GUI 只有使用者明確啟用 extraction 規則後才提供 rule-based resolver。
 - Core extraction API 提供 `JapaneseQuotedTitleRule(rule_id)`（單組 `Artist「Title」`）與 `TitleSlashArtistRule(rule_id)`（精確 `Title ⧸ Artist`，separator 左右各一個 ASCII space）。它們只向 `RuleBasedTemplateContextResolver` 提出 title 與 `title_artist`，保留 capture 原文與 provenance、不修改 metadata.artist；GUI 可明確啟用，不支援其他 separator、Cover/version 或任意 regex。
+- Extraction 僅有上述兩種 conservative built-in patterns，預設停用；沒有 fuzzy matching、`Artist - Title`、`(Cover)`／version、`Official Music Video`／media type、`covered by X` 擷取或自訂使用者規則。這些文字可經明確設定的 Title Cleanup 處理，但不是 extraction pattern。
+- 相同的 multi-source title-only proposals 可合併，但目前 `MetadataTransformation` 無法完整保存所有 source rule IDs；這是 provenance 的已知限制，不代表有 rule priority。
 - Artist Alias 僅使用使用者建立的明確、完全相符規則；不提供模糊藝人比對，也不會自動清理 `- Topic`。
 - Title Cleanup 僅支援完全相符的 prefix/suffix，並依宣告順序執行；不支援 regex、條件規則或 quoted-title extraction。
 - Normalization 只影響重新命名規劃；不會改寫 embedded metadata。
