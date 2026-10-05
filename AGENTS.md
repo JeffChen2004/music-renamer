@@ -1,5 +1,19 @@
 # Music Renamer Repository Guidance
 
+## Project context
+
+Before planning or implementing substantial changes, read:
+
+- `docs/current-state.md`
+- relevant architecture / contract documentation
+
+`docs/current-state.md` is a concise snapshot of the current project state.
+It is not more authoritative than this `AGENTS.md`, explicit contracts,
+source code, or tests.
+
+If the snapshot is stale or conflicts with the repository, report the
+discrepancy instead of silently assuming it is correct.
+
 ## Architecture
 
 - Music Renamer has a reusable Core and a GUI orchestration layer.
