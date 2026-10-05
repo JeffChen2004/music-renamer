@@ -51,6 +51,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         controller,
         alias_settings=alias_settings,
         title_cleanup_settings=title_cleanup_settings,
+        extraction_settings=title_cleanup_settings,
     )
     window.show()
     return application.exec()

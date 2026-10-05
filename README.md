@@ -32,7 +32,7 @@ Music Renamer v0.4.0 是一套以 metadata 為基礎的音樂檔案重新命名�
 - 使用藝人別名編輯器建立、編輯、移除並持久化明確的 raw artist → canonical artist 規則。
 - 使用標題清理編輯器建立、編輯、移除、排序並持久化 exact prefix/suffix 規則。
 - 在背景執行檔案探索與 rename planning，避免阻塞 GUI thread。
-- 以 preview table 顯示原始檔名、新檔名、effective artist、effective title、status 與結構化 Reason；Title tooltip 可呈現 Planner 提供的 raw → Cleanup → Extraction → final title，以及 ordered derived traces（欄位、值、rule ID、kind、來源值）。GUI 不重新擷取，也尚未提供 extraction rule 設定。
+- 以 preview table 顯示原始檔名、新檔名、effective artist、effective title、status 與結構化 Reason；Title tooltip 可呈現 Planner 提供的 raw → Cleanup → Extraction → final title，以及 ordered derived traces（欄位、值、rule ID、kind、來源值）。GUI 不重新擷取；「標題擷取…」可獨立啟用兩條既有 Core 規則。
 - 顯示「就緒」、「警告」、「錯誤」與「不變」狀態。
 - Rename 前重新執行 read-only preflight，並顯示確認對話框。
 - 含 warning 的計畫需要使用者明確確認後才會執行。
@@ -119,7 +119,7 @@ Opus preview 會是：
 【TOGENASHI TOGEARI】 トゲナシトゲアリ「偽りの理」.opus
 ```
 
-Artist Alias 與 Title Cleanup 都是使用者明確建立的規則，只影響 planning 使用的 effective metadata；檔案內的 embedded artist/title 不會被改寫。目前不會自動從引號中抽取 `偽りの理`，也不會猜測藝人或標題。
+Artist Alias 與 Title Cleanup 都是使用者明確建立的規則，只影響 planning 使用的 effective metadata；檔案內的 embedded artist/title 不會被改寫。預設不從引號中抽取標題；使用者在「標題擷取…」明確啟用 `Artist「Title」` 後，上例可產生 `【TOGENASHI TOGEARI】 偽りの理.opus`，但不會猜測藝人或改寫 embedded metadata。
 
 ## 應用程式設定
 
@@ -129,7 +129,20 @@ Windows GUI 設定儲存於：
 %APPDATA%\Music Renamer\settings.json
 ```
 
-目前 schema v2 保存 Artist Alias 與依宣告順序排列的 Title Cleanup 規則。舊有 schema v1 仍可讀取，只有下次使用者正常儲存設定時才會寫成 v2。格式錯誤或無效的設定不會被靜默覆寫，也不會只套用其中一部分；啟動載入失敗時，GUI 會顯示警告並以空的 normalization config 繼續運作。
+目前 schema v3 保存 Artist Alias、依宣告順序排列的 Title Cleanup 規則，以及兩個固定 extraction 開關：
+
+```json
+"extraction_rules": {
+  "artist_quoted_title": false,
+  "title_slash_artist": false
+}
+```
+
+新安裝及舊 schema v1/v2 載入時，兩條規則皆預設停用；載入不會重寫檔案，只有使用者儲存時才寫成 v3。v3 必須包含兩個已知 bool 開關，未知欄位、錯誤型別及未支援的未來版本會整份拒絕，不會靜默丟棄資料或覆寫檔案。啟動載入失敗時，GUI 顯示警告並使用空規則。
+
+「標題擷取…」僅提供 `Artist「Title」` 與 `Title ⧸ Artist` 的獨立 checkbox；只在格式完全符合時套用。儲存完整設定成功後才更新 active config；設定有變時 revision 增加並清除預覽，需重新 Scan 才能 Rename，但 same-session Undo slot 保留。取消／儲存失敗不改 active config、revision 或預覽；儲存相同設定不增加 revision。
+
+Scan 將開關保存於 immutable request snapshot，worker 不讀 GUI mutable state 或設定檔。兩條皆停用時使用 identity resolver；啟用時依固定順序建立 `JapaneseQuotedTitleRule("builtin.artist_quoted_title")`、`TitleSlashArtistRule("builtin.title_slash_artist")` 並交給 Core resolver。規則沒有 priority、stop-on-match、自訂 ID 或 reorder 功能，衝突仍由 Core 拒絕。
 
 ## 目前限制
 
@@ -147,8 +160,8 @@ Windows GUI 設定儲存於：
 - Runtime identity 會在可用時使用 device/file ID，並搭配檔案大小與奈秒精度修改時間；尚未提供 SHA-256 runtime identity mode。
 - 外部修改、移動、替換或刪除檔案可能使 Undo 被拒絕；原始來源路徑被無關檔案占用時也會拒絕 Undo。
 - Template 的 required placeholder 缺值時，該項目會成為錯誤；optional segment 內任一欄位缺值時則省略整段。Template 不會以空字串或其他欄位自動 fallback；完整規則見 [`docs/templates.md`](docs/templates.md)。
-- Template engine 支援已註冊的 derived fields。`RenamePlanner(context_resolver=...)` 可選用 Core resolver 產生 final effective metadata 與 derived values；未提供 resolver 時預設為 identity，GUI 目前仍未啟用 extraction。
-- Core extraction API 提供 `JapaneseQuotedTitleRule(rule_id)`（單組 `Artist「Title」`）與 `TitleSlashArtistRule(rule_id)`（精確 `Title ⧸ Artist`，separator 左右各一個 ASCII space）。它們只向 `RuleBasedTemplateContextResolver` 提出 title 與 `title_artist`，保留 capture 原文與 provenance、不修改 metadata.artist；可透過 Planner resolver injection 使用，GUI 尚未啟用，不支援其他 separator、Cover/version 或任意 regex。
+- Template engine 支援已註冊的 derived fields。`RenamePlanner(context_resolver=...)` 可選用 Core resolver 產生 final effective metadata 與 derived values；未提供 resolver 時預設為 identity，GUI 只有使用者明確啟用 extraction 規則後才提供 rule-based resolver。
+- Core extraction API 提供 `JapaneseQuotedTitleRule(rule_id)`（單組 `Artist「Title」`）與 `TitleSlashArtistRule(rule_id)`（精確 `Title ⧸ Artist`，separator 左右各一個 ASCII space）。它們只向 `RuleBasedTemplateContextResolver` 提出 title 與 `title_artist`，保留 capture 原文與 provenance、不修改 metadata.artist；GUI 可明確啟用，不支援其他 separator、Cover/version 或任意 regex。
 - Artist Alias 僅使用使用者建立的明確、完全相符規則；不提供模糊藝人比對，也不會自動清理 `- Topic`。
 - Title Cleanup 僅支援完全相符的 prefix/suffix，並依宣告順序執行；不支援 regex、條件規則或 quoted-title extraction。
 - Normalization 只影響重新命名規劃；不會改寫 embedded metadata。
@@ -156,7 +169,6 @@ Windows GUI 設定儲存於：
 ## 未來 Roadmap
 
 - 更豐富但仍可預測的標題 parsing／extraction。
-- 將 extraction rule 設定與啟用路徑整合至 GUI（provenance tooltip 已可呈現 Core 提供的結果）。
 - Metadata 品質評估與 filename fallback parser。
 - 選用的 YouTube lookup 與 AI resolution。
 - 與 YouTube Audio Downloader 共用核心邏輯或直接整合。

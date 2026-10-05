@@ -63,7 +63,7 @@ def test_schema_v1_load_preserves_aliases_and_does_not_rewrite_file(
     assert path.read_bytes() == original
 
 
-def test_first_real_save_after_v1_load_writes_complete_schema_v2(
+def test_first_real_save_after_v1_load_writes_complete_schema_v3(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "settings.json"
@@ -85,6 +85,10 @@ def test_first_real_save_after_v1_load_writes_complete_schema_v2(
         "schema_version": SETTINGS_SCHEMA_VERSION,
         "artist_aliases": [{"source": "Raw", "target": "Canonical"}],
         "title_cleanup_rules": [],
+        "extraction_rules": {
+            "artist_quoted_title": False,
+            "title_slash_artist": False,
+        },
     }
 
 
@@ -102,7 +106,7 @@ def test_first_real_save_after_v1_load_writes_complete_schema_v2(
         ),
     ],
 )
-def test_schema_v2_round_trips_empty_and_populated_sections(
+def test_current_schema_round_trips_empty_and_populated_sections(
     tmp_path: Path, settings: ApplicationSettings
 ) -> None:
     path = tmp_path / "settings.json"
@@ -110,7 +114,7 @@ def test_schema_v2_round_trips_empty_and_populated_sections(
 
     assert store.save(settings) == settings
     assert store.load() == settings
-    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 2
+    assert json.loads(path.read_text(encoding="utf-8"))["schema_version"] == 3
 
 
 def test_unicode_and_title_rule_declaration_order_round_trip(

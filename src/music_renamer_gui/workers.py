@@ -14,25 +14,36 @@ from music_renamer_core import (
     ArtistAliasNormalizer,
     ArtistAliasRule,
     ExecutionResult,
+    IdentityTemplateContextResolver,
+    JapaneseQuotedTitleRule,
     MetadataNormalizationPipeline,
     PreflightResult,
     RenameExecutor,
     RenamePlan,
     RenamePlanner,
+    RuleBasedTemplateContextResolver,
+    TemplateContextResolver,
     TitleCleanupNormalizer,
     TitleCleanupRule,
+    TitleSlashArtistRule,
     UndoExecutor,
     UndoResult,
     preflight,
 )
 
 from .discovery import discover_candidates
+from .settings import ExtractionRuleConfig
 
 
 @dataclass(frozen=True, slots=True)
 class NormalizationConfigSnapshot:
     artist_alias_rules: tuple[ArtistAliasRule, ...] = ()
     title_cleanup_rules: tuple[TitleCleanupRule, ...] = ()
+    extraction_rules: ExtractionRuleConfig = ExtractionRuleConfig()
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.extraction_rules, ExtractionRuleConfig):
+            raise TypeError("extraction_rules must be ExtractionRuleConfig")
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -146,6 +157,18 @@ class UndoWorkerResult:
     failure: WorkerFailure | None = None
 
 
+def _context_resolver(config: ExtractionRuleConfig) -> TemplateContextResolver:
+    """Build existing Core rules in fixed order from the immutable request."""
+    rules = []
+    if config.artist_quoted_title:
+        rules.append(JapaneseQuotedTitleRule("builtin.artist_quoted_title"))
+    if config.title_slash_artist:
+        rules.append(TitleSlashArtistRule("builtin.title_slash_artist"))
+    if not rules:
+        return IdentityTemplateContextResolver()
+    return RuleBasedTemplateContextResolver(tuple(rules))
+
+
 def plan_folder(request: ScanRequest) -> ScanResult:
     """Do all disk enumeration and Core planning away from the GUI thread."""
 
@@ -161,6 +184,7 @@ def plan_folder(request: ScanRequest) -> ScanResult:
         plan = RenamePlanner(
             request.template_text,
             normalizer=normalizer,
+            context_resolver=_context_resolver(snapshot.extraction_rules),
         ).plan(candidates)
         return ScanResult(request.task_id, request.revision, candidates, plan)
     except Exception as exc:

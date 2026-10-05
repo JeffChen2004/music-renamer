@@ -8,6 +8,8 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .settings import ExtractionRuleConfig
+
 from music_renamer_core import (
     ArtistAliasRule,
     ArtistAliasRuleSetError,
@@ -136,15 +138,21 @@ class ApplicationController:
         application_settings: ApplicationSettings | None = None,
         artist_alias_rules: tuple[ArtistAliasRule, ...] = (),
         title_cleanup_rules: tuple[TitleCleanupRule, ...] = (),
+        extraction_rules: ExtractionRuleConfig | None = None,
         settings_warning_details: str | None = None,
     ) -> None:
         if application_settings is not None:
-            if artist_alias_rules or title_cleanup_rules:
+            if artist_alias_rules or title_cleanup_rules or extraction_rules is not None:
                 raise ValueError(
                     "application_settings cannot be combined with individual rule sets"
                 )
             artist_alias_rules = application_settings.artist_aliases
             title_cleanup_rules = application_settings.title_cleanup_rules
+            extraction_rules = application_settings.extraction_rules
+        if extraction_rules is not None and not isinstance(
+            extraction_rules, ExtractionRuleConfig
+        ):
+            raise TypeError("extraction_rules must be ExtractionRuleConfig")
         alias_validation = validate_artist_alias_rules(artist_alias_rules)
         if not alias_validation.is_valid:
             raise ArtistAliasRuleSetError(alias_validation.issues)
@@ -158,6 +166,7 @@ class ApplicationController:
         )
         self.artist_alias_rules = alias_validation.normalized_rules
         self.title_cleanup_rules = title_validation.normalized_rules
+        self.extraction_rules = extraction_rules or ExtractionRuleConfig()
         self.settings_warning_details = settings_warning_details
         self.input_revision = 0
         self.active_plan: RenamePlan | None = None
@@ -237,6 +246,17 @@ class ApplicationController:
         self.batch_message = "尚無預覽"
         return True
 
+    def set_extraction_rules(self, config: ExtractionRuleConfig) -> bool:
+        if not isinstance(config, ExtractionRuleConfig):
+            raise TypeError("extraction_rules must be ExtractionRuleConfig")
+        if config == self.extraction_rules:
+            return False
+        self.extraction_rules = config
+        self.input_revision += 1
+        self._invalidate_plan()
+        self.batch_message = "尚無預覽"
+        return True
+
     def clear_settings_warning(self) -> None:
         self.settings_warning_details = None
 
@@ -260,6 +280,7 @@ class ApplicationController:
             normalization=NormalizationConfigSnapshot(
                 artist_alias_rules=self.artist_alias_rules,
                 title_cleanup_rules=self.title_cleanup_rules,
+                extraction_rules=self.extraction_rules,
             ),
         )
         self._active_scan_id = request.task_id

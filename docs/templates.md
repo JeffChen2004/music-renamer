@@ -138,9 +138,11 @@ Validation result 的 `used_fields` 依第一次出現的順序列出欄位並�
 
 標準 planning 流程先執行 metadata normalization，再由 `TemplateContextResolver` 產生 final `TemplateContextResolution`，以其 `context` 作為正式 rendering source。因此 Artist Alias、Title Cleanup 與選用 extraction 的 final 結果可供 placeholders 使用；raw embedded metadata 仍保留在 resolution 中，template rendering 不會改寫音訊檔或 embedded metadata。
 
+GUI 的「標題擷取…」可獨立啟用 `Artist「Title」` 與 `Title ⧸ Artist`；新安裝及 schema v1/v2 升級皆預設停用。開關透過 schema v3 保存，Scan 使用 immutable snapshot，由 worker 依固定順序建立既有 Core resolver；GUI 不解析 title 或重建 provenance。規則只提供 extracted `title` 與 `title_artist`，不會改變 `artist`，也不會自行提供其他 derived fields。兩條停用時維持 identity 行為。
+
 `TemplateContextResolution` 是 context producer 的 provenance contract：context 必須引用該 resolution 的 effective metadata，而每個非 `None` 的 derived field 必須有相符的 `DerivedFieldTrace`。`RuleBasedTemplateContextResolver` 在 normalization 之後讀取固定 effective title snapshot、合併 proposals，並回傳 title transformation、derived values 與 traces。內建 `JapaneseQuotedTitleRule` 與 `TitleSlashArtistRule` 僅辨識精確 `Artist「Title」` 與 `Title ⧸ Artist`，提供 title 與 `title_artist`，不修改 metadata.artist。
 
-`RenamePlanner(..., context_resolver=resolver)` 正式在 normalization 後呼叫 resolver，並只將其 `context` 傳給 `render_context()`。未指定 resolver 時使用 `IdentityTemplateContextResolver`，GUI 目前仍使用此 default：
+`RenamePlanner(..., context_resolver=resolver)` 正式在 normalization 後呼叫 resolver，並只將其 `context` 傳給 `render_context()`。未指定 resolver 時使用 `IdentityTemplateContextResolver`；GUI 兩條 extraction 規則皆停用時也維持此 identity 行為：
 
 - metadata placeholders 可在 Planner/GUI 正常使用；
 - identity default 中，required derived placeholder 會因缺值而使項目成為錯誤；optional segment 內的 derived placeholder 會讓該段省略；

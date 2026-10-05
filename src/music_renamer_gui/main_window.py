@@ -25,9 +25,14 @@ from music_renamer_core import RenameStatus, TransactionOutcome, UndoOutcome
 from .alias_editor import ArtistAliasDialog
 from .controller import ApplicationController, BusyTask, PreflightDisposition
 from .dialogs import DialogService, QtDialogService
+from .extraction_editor import ExtractionSettingsDialog
 from .format_editor import FilenameFormatEditor
 from .preview_table import PreviewTableView
-from .settings import ArtistAliasSettingsWriter, TitleCleanupSettingsWriter
+from .settings import (
+    ArtistAliasSettingsWriter,
+    ExtractionSettingsWriter,
+    TitleCleanupSettingsWriter,
+)
 from .table_model import PreviewTableModel
 from .title_cleanup_editor import TitleCleanupDialog
 from .workers import (
@@ -54,6 +59,7 @@ class MainWindow(QMainWindow):
         dialog_service: DialogService | None = None,
         alias_settings: ArtistAliasSettingsWriter | None = None,
         title_cleanup_settings: TitleCleanupSettingsWriter | None = None,
+        extraction_settings: ExtractionSettingsWriter | None = None,
     ) -> None:
         super().__init__()
         self.controller = controller
@@ -64,6 +70,7 @@ class MainWindow(QMainWindow):
         self.dialog_service = dialog_service or QtDialogService()
         self.alias_settings = alias_settings
         self.title_cleanup_settings = title_cleanup_settings
+        self.extraction_settings = extraction_settings
         self.setWindowTitle("Music Renamer 音樂檔名整理工具")
         self.resize(900, 720)
 
@@ -78,6 +85,7 @@ class MainWindow(QMainWindow):
         self.scan_button = QPushButton("掃描 / 重新整理預覽")
         self.alias_button = QPushButton("藝人別名…")
         self.title_cleanup_button = QPushButton("標題清理…")
+        self.extraction_button = QPushButton("標題擷取…")
 
         self.preview_model = PreviewTableModel()
         self.preview_table = PreviewTableView()
@@ -108,6 +116,7 @@ class MainWindow(QMainWindow):
         template_actions.addWidget(self.scan_button)
         template_actions.addWidget(self.alias_button)
         template_actions.addWidget(self.title_cleanup_button)
+        template_actions.addWidget(self.extraction_button)
         template_actions.addStretch(1)
         template_layout.addLayout(template_actions)
         root_layout.addLayout(template_layout)
@@ -129,6 +138,7 @@ class MainWindow(QMainWindow):
         self.scan_button.clicked.connect(self._preview_requested)
         self.alias_button.clicked.connect(self._artist_aliases_requested)
         self.title_cleanup_button.clicked.connect(self._title_cleanup_requested)
+        self.extraction_button.clicked.connect(self._extraction_requested)
         self.rename_button.clicked.connect(self._rename_requested)
         self.undo_button.clicked.connect(self._undo_requested)
         self.render_state()
@@ -167,6 +177,12 @@ class MainWindow(QMainWindow):
             else "標題清理設定目前無法使用。"
         )
         self.format_editor.set_editor_enabled(ui_state.template_enabled)
+        self.extraction_button.setEnabled(
+            ui_state.alias_editor_enabled and self.extraction_settings is not None
+        )
+        self.extraction_button.setToolTip(
+            "" if self.extraction_settings is not None else "標題擷取設定目前無法使用。"
+        )
         self.format_editor.set_validation(self.controller.template_validation)
         self.preview_model.set_plan(self.controller.active_plan)
         self.summary_label.setText(self.controller.preview_summary)
@@ -235,6 +251,21 @@ class MainWindow(QMainWindow):
         self.controller.clear_settings_warning()
         if not changed and had_warning:
             self.controller.batch_message = "標題清理設定已儲存。"
+        self.render_state()
+
+    def _extraction_requested(self) -> None:
+        if self.extraction_settings is None:
+            return
+        dialog = ExtractionSettingsDialog(
+            self.controller.extraction_rules, self.extraction_settings, self
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.saved_config is None:
+            return
+        had_warning = self.controller.settings_warning_details is not None
+        changed = self.controller.set_extraction_rules(dialog.saved_config)
+        self.controller.clear_settings_warning()
+        if not changed and had_warning:
+            self.controller.batch_message = "標題擷取設定已儲存。"
         self.render_state()
 
     def _start_scan(self, *, preserve_message: bool = False) -> None:

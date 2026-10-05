@@ -12,6 +12,7 @@ from music_renamer_gui.settings import (
     ApplicationSettings,
     ApplicationSettingsStore,
     ArtistAliasSettingsStore,
+    ExtractionRuleConfig,
 )
 
 
@@ -35,10 +36,12 @@ class CapturingWindow:
         *,
         alias_settings,
         title_cleanup_settings,
+        extraction_settings,
     ) -> None:
         self.controller = controller
         self.alias_settings = alias_settings
         self.title_cleanup_settings = title_cleanup_settings
+        self.extraction_settings = extraction_settings
         self.shown = False
         self.instances.append(self)
 
@@ -73,9 +76,10 @@ def test_application_startup_loads_valid_aliases(
     assert window.controller.settings_warning_details is None
     assert window.alias_settings.path == path
     assert window.title_cleanup_settings.path == path
+    assert window.extraction_settings.path == path
 
 
-def test_application_startup_loads_complete_v2_normalization_settings(
+def test_application_startup_loads_complete_normalization_settings(
     monkeypatch, tmp_path: Path
 ) -> None:
     path = tmp_path / "Music Renamer" / "settings.json"
@@ -87,6 +91,7 @@ def test_application_startup_loads_complete_v2_normalization_settings(
                 "【Official Music Video】",
             ),
         ),
+        extraction_rules=ExtractionRuleConfig(True, False),
     )
     ApplicationSettingsStore(path).save(settings)
 
@@ -94,6 +99,8 @@ def test_application_startup_loads_complete_v2_normalization_settings(
 
     assert window.controller.artist_alias_rules == settings.artist_aliases
     assert window.controller.title_cleanup_rules == settings.title_cleanup_rules
+    assert window.controller.extraction_rules == settings.extraction_rules
+    assert window.extraction_settings is window.title_cleanup_settings
     assert window.controller.settings_warning_details is None
 
 
@@ -108,6 +115,7 @@ def test_application_startup_survives_malformed_alias_settings(
 
     assert window.controller.artist_alias_rules == ()
     assert window.controller.title_cleanup_rules == ()
+    assert window.controller.extraction_rules == ExtractionRuleConfig()
     assert "malformed_json" in window.controller.settings_warning_details
     assert "無法載入" in window.controller.batch_message
     assert path.read_text(encoding="utf-8") == "{broken"

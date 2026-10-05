@@ -17,7 +17,7 @@ from music_renamer_core import (
     validate_title_cleanup_rules,
 )
 
-SETTINGS_SCHEMA_VERSION = 2
+SETTINGS_SCHEMA_VERSION = 3
 
 
 class ApplicationSettingsError(Exception):
@@ -39,9 +39,25 @@ ArtistAliasSettingsError = ApplicationSettingsError
 
 
 @dataclass(frozen=True, slots=True)
+class ExtractionRuleConfig:
+    """Explicit built-in toggles; labels and Python objects are not persisted."""
+
+    artist_quoted_title: bool = False
+    title_slash_artist: bool = False
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.artist_quoted_title) is not bool
+            or type(self.title_slash_artist) is not bool
+        ):
+            raise ValueError("Extraction rule toggles must be bool")
+
+
+@dataclass(frozen=True, slots=True)
 class ApplicationSettings:
     artist_aliases: tuple[ArtistAliasRule, ...] = ()
     title_cleanup_rules: tuple[TitleCleanupRule, ...] = ()
+    extraction_rules: ExtractionRuleConfig = ExtractionRuleConfig()
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +75,12 @@ class ArtistAliasSettingsWriter(Protocol):
 class TitleCleanupSettingsWriter(Protocol):
     def update_title_cleanup_rules(
         self, rules: Sequence[TitleCleanupRule]
+    ) -> ApplicationSettings: ...
+
+
+class ExtractionSettingsWriter(Protocol):
+    def update_extraction_rules(
+        self, config: ExtractionRuleConfig
     ) -> ApplicationSettings: ...
 
 
@@ -114,6 +136,8 @@ class ApplicationSettingsStore:
 
     def save(self, settings: ApplicationSettings) -> ApplicationSettings:
         normalized = self._validate(settings, operation="儲存")
+        # Reject malformed/unsupported existing files rather than losing their data.
+        self.load()
         document = {
             "schema_version": SETTINGS_SCHEMA_VERSION,
             "artist_aliases": [
@@ -124,6 +148,10 @@ class ApplicationSettingsStore:
                 {"type": rule.kind.value, "text": rule.text}
                 for rule in normalized.title_cleanup_rules
             ],
+            "extraction_rules": {
+                "artist_quoted_title": normalized.extraction_rules.artist_quoted_title,
+                "title_slash_artist": normalized.extraction_rules.title_slash_artist,
+            },
         }
         serialized = json.dumps(
             document,
@@ -194,12 +222,22 @@ class ApplicationSettingsStore:
             replace(current, title_cleanup_rules=validation.normalized_rules)
         )
 
+    def update_extraction_rules(
+        self, config: ExtractionRuleConfig
+    ) -> ApplicationSettings:
+        if not isinstance(config, ExtractionRuleConfig):
+            raise self._shape_error("extraction_rules 必須是 ExtractionRuleConfig。")
+        current = self.load()
+        return self.save(replace(current, extraction_rules=config))
+
     def _validate(
         self,
         settings: ApplicationSettings,
         *,
         operation: str,
     ) -> ApplicationSettings:
+        if not isinstance(settings.extraction_rules, ExtractionRuleConfig):
+            raise self._shape_error("extraction_rules 必須是 ExtractionRuleConfig。")
         alias_validation = validate_artist_alias_rules(settings.artist_aliases)
         if not alias_validation.is_valid:
             details = "; ".join(
@@ -229,6 +267,7 @@ class ApplicationSettingsStore:
         return ApplicationSettings(
             artist_aliases=alias_validation.normalized_rules,
             title_cleanup_rules=title_validation.normalized_rules,
+            extraction_rules=settings.extraction_rules,
         )
 
     def _parse_document(self, document: object) -> ApplicationSettings:
@@ -241,12 +280,14 @@ class ApplicationSettingsStore:
             raise self._shape_error("schema_version 必須是整數。")
         if version == 1:
             expected_keys = {"schema_version", "artist_aliases"}
-        elif version == SETTINGS_SCHEMA_VERSION:
+        elif version in (2, SETTINGS_SCHEMA_VERSION):
             expected_keys = {
                 "schema_version",
                 "artist_aliases",
                 "title_cleanup_rules",
             }
+            if version == SETTINGS_SCHEMA_VERSION:
+                expected_keys.add("extraction_rules")
         else:
             raise ApplicationSettingsError(
                 "unsupported_schema_version",
@@ -263,7 +304,16 @@ class ApplicationSettingsStore:
             if version == 1
             else self._parse_title_rules(document["title_cleanup_rules"])
         )
-        return ApplicationSettings(aliases, title_rules)
+        extraction = ExtractionRuleConfig()
+        if version == SETTINGS_SCHEMA_VERSION:
+            section = document["extraction_rules"]
+            keys = {"artist_quoted_title", "title_slash_artist"}
+            if not isinstance(section, dict) or set(section) != keys:
+                raise self._shape_error("extraction_rules 必須只包含兩個已知規則開關。")
+            if any(type(section[key]) is not bool for key in keys):
+                raise self._shape_error("extraction_rules 的值必須是 bool。")
+            extraction = ExtractionRuleConfig(**section)
+        return ApplicationSettings(aliases, title_rules, extraction)
 
     def _parse_aliases(self, aliases: object) -> tuple[ArtistAliasRule, ...]:
         if not isinstance(aliases, list):
