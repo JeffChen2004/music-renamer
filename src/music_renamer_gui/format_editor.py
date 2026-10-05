@@ -58,6 +58,10 @@ FIELD_LABELS = {
     "source_client": "來源用戶端",
     "source_quality": "來源品質",
     "download_date": "下載日期",
+    "version": "Version",
+    "performer": "Performer",
+    "media_type": "Media type",
+    "title_artist": "Title artist",
 }
 
 _ISSUE_MESSAGES = {

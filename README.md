@@ -32,7 +32,7 @@ Music Renamer v0.4.0 是一套以 metadata 為基礎的音樂檔案重新命名�
 - 使用藝人別名編輯器建立、編輯、移除並持久化明確的 raw artist → canonical artist 規則。
 - 使用標題清理編輯器建立、編輯、移除、排序並持久化 exact prefix/suffix 規則。
 - 在背景執行檔案探索與 rename planning，避免阻塞 GUI thread。
-- 以 preview table 顯示原始檔名、新檔名、effective artist、effective title、status 與結構化 Reason；tooltip 可檢視 raw/effective 值與 transformation trace。
+- 以 preview table 顯示原始檔名、新檔名、effective artist、effective title、status 與結構化 Reason；Title tooltip 可呈現 Planner 提供的 raw → Cleanup → Extraction → final title，以及 ordered derived traces（欄位、值、rule ID、kind、來源值）。GUI 不重新擷取，也尚未提供 extraction rule 設定。
 - 顯示「就緒」、「警告」、「錯誤」與「不變」狀態。
 - Rename 前重新執行 read-only preflight，並顯示確認對話框。
 - 含 warning 的計畫需要使用者明確確認後才會執行。
@@ -156,7 +156,7 @@ Windows GUI 設定儲存於：
 ## 未來 Roadmap
 
 - 更豐富但仍可預測的標題 parsing／extraction。
-- 將 extraction 設定與 provenance presentation 整合至 GUI。
+- 將 extraction rule 設定與啟用路徑整合至 GUI（provenance tooltip 已可呈現 Core 提供的結果）。
 - Metadata 品質評估與 filename fallback parser。
 - 選用的 YouTube lookup 與 AI resolution。
 - 與 YouTube Audio Downloader 共用核心邏輯或直接整合。

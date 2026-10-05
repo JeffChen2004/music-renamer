@@ -7,6 +7,18 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from music_renamer_core import RenamePlan, RenamePlanItem, RenameStatus
 
 from .controller import validation_issue_text, warning_text
+from .format_editor import FIELD_LABELS
+
+
+_TITLE_TRANSFORMATION_LABELS = {
+    "title_remove_prefix": "移除開頭文字",
+    "title_remove_suffix": "移除結尾文字",
+    "title_extraction": "標題擷取",
+}
+_EXTRACTION_KIND_LABELS = {
+    "artist_quoted_title": "Artist「Title」",
+    "title_slash_artist": "Title ⧸ Artist",
+}
 
 
 class PreviewTableModel(QAbstractTableModel):
@@ -99,6 +111,42 @@ class PreviewTableModel(QAbstractTableModel):
 
     @staticmethod
     def _title_tooltip(item: RenamePlanItem) -> str | None:
+        traces = item.context_resolution.traces if item.context_resolution else ()
+        if traces or any(
+            entry.field == "title" and entry.kind == "title_extraction"
+            for entry in item.transformations
+        ):
+            raw = item.metadata
+            final = item.effective_metadata
+            lines = [f"原始標題：{raw.title if raw and raw.title else '—'}"]
+            for transformation in item.transformations:
+                if transformation.field != "title":
+                    continue
+                label = _TITLE_TRANSFORMATION_LABELS.get(
+                    transformation.kind, transformation.kind
+                )
+                lines.extend((
+                    "", f"{label}：", transformation.before or "—",
+                    "→ " + (transformation.after or "—"),
+                ))
+                if transformation.rule_key is not None:
+                    lines.append(f"規則：{transformation.rule_key}")
+            lines.extend(("", f"最終標題：{final.title if final and final.title else '—'}"))
+            if traces:
+                lines.extend(("", "擷取欄位："))
+                for trace in traces:
+                    label = FIELD_LABELS.get(trace.field_name, trace.field_name)
+                    kind = _EXTRACTION_KIND_LABELS.get(
+                        trace.extraction_kind, trace.extraction_kind
+                    )
+                    lines.extend((
+                        "", f"{label} ({trace.field_name})",
+                        f"值：{trace.value}", f"規則：{trace.rule_id}",
+                        f"類型：{kind}", f"來源：{trace.source_field}",
+                        f"來源值：{trace.source_value}",
+                    ))
+            return "\n".join(lines)
+
         transformations = tuple(
             entry
             for entry in item.transformations
@@ -124,10 +172,6 @@ class PreviewTableModel(QAbstractTableModel):
             ),
             "已套用的標題清理：",
         ]
-        labels = {
-            "title_remove_prefix": "移除開頭文字",
-            "title_remove_suffix": "移除結尾文字",
-        }
         for index, transformation in enumerate(transformations, start=1):
             rule_text = (
                 transformation.rule_key.split(":", 1)[1]
@@ -136,7 +180,7 @@ class PreviewTableModel(QAbstractTableModel):
                 else "—"
             )
             lines.append(
-                f"{index}. {labels[transformation.kind]}：{rule_text}"
+                f"{index}. {_TITLE_TRANSFORMATION_LABELS[transformation.kind]}：{rule_text}"
             )
         return "\n".join(lines)
 
