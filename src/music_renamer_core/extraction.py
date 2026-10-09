@@ -1,4 +1,4 @@
-"""Deterministic proposal merging and two fixed structural extraction rules.
+"""Deterministic proposal merging and opt-in structural extraction rules.
 
 Rules inspect one normalization-after/extraction-before title snapshot. They
 do not receive metadata, other rules' outputs, rendering, or filesystem state.
@@ -200,6 +200,45 @@ class TitleSlashArtistRule:
             self.rule_id, "title_slash_artist", source_title, title,
             (DerivedValueProposal("title_artist", artist),),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class ExactCoverSuffixRule:
+    """Match a verbatim title followed by exactly one ASCII space and (Cover).
+
+    This rule is only active when explicitly supplied to a resolver. Repeated
+    trailing Cover markers and extra delimiter whitespace are structural
+    no-matches. Empty/blank or control-containing captures are proposal errors,
+    just as for the quoted/slash rules. No trimming or repeated stripping occurs.
+    Only title and version are proposed; artist metadata is never inferred.
+    """
+
+    rule_id: str
+
+    def __post_init__(self) -> None:
+        _validate_concrete_rule_id(self.rule_id)
+
+    def propose(self, source_title: str) -> ExtractionProposal | None:
+        if not isinstance(source_title, str):
+            raise ExtractionError(
+                "invalid_extraction_proposal", "source_title must be str",
+                rule_ids=(self.rule_id,),
+            )
+        suffix = " (Cover)"
+        if not source_title.endswith(suffix):
+            return None
+        title = source_title[:-len(suffix)]
+        if title == "(Cover)" or title.endswith(suffix):
+            return None
+        # Validate semantic captures before classifying extra delimiter space;
+        # this must not silently accept an empty title or hide control characters.
+        proposal = ExtractionProposal(
+            self.rule_id, "exact_cover_suffix", source_title, title,
+            (DerivedValueProposal("version", "Cover"),),
+        )
+        if title[-1].isspace():
+            return None
+        return proposal
 
 
 def _immutable_config(value: object, ancestors: frozenset[int] = frozenset()) -> bool:

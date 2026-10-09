@@ -2,6 +2,7 @@
 
 from .extraction import (
     DerivedValueProposal,
+    ExactCoverSuffixRule,
     ExtractionError,
     ExtractionProposal,
     JapaneseQuotedTitleRule,
@@ -91,6 +92,7 @@ from .templates import (
 
 __all__ = [
     "DerivedValueProposal",
+    "ExactCoverSuffixRule",
     "ExtractionError",
     "ExtractionProposal",
     "JapaneseQuotedTitleRule",
