@@ -1,5 +1,19 @@
 """Public API for Music Renamer Core."""
 
+from .naming_library import (
+    BUILTIN_NAMING_TEMPLATES,
+    DOWNLOADER_TEMPLATE_ID,
+    MUSIC_RENAMER_TEMPLATE_ID,
+    NAMING_LIBRARY_SCHEMA_VERSION,
+    LegacyNamingConversion,
+    LegacyNamingSource,
+    NamingLibrary,
+    NamingLibraryError,
+    TemplateDefinition,
+    convert_legacy_naming_settings,
+    parse_naming_library,
+    serialize_naming_library,
+)
 from .extraction import (
     DerivedValueProposal,
     ExactCoverSuffixRule,
@@ -91,6 +105,18 @@ from .templates import (
 )
 
 __all__ = [
+    "BUILTIN_NAMING_TEMPLATES",
+    "DOWNLOADER_TEMPLATE_ID",
+    "MUSIC_RENAMER_TEMPLATE_ID",
+    "NAMING_LIBRARY_SCHEMA_VERSION",
+    "LegacyNamingConversion",
+    "LegacyNamingSource",
+    "NamingLibrary",
+    "NamingLibraryError",
+    "TemplateDefinition",
+    "convert_legacy_naming_settings",
+    "parse_naming_library",
+    "serialize_naming_library",
     "DerivedValueProposal",
     "ExactCoverSuffixRule",
     "ExtractionError",
