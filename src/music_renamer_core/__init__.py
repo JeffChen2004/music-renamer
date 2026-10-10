@@ -1,5 +1,13 @@
 """Public API for Music Renamer Core."""
 
+from .naming_library_store import (
+    LibraryToken,
+    LoadedNamingLibrary,
+    MissingNamingLibrary,
+    NamingLibraryStore,
+    NamingLibraryStoreError,
+    default_naming_library_path,
+)
 from .naming_library import (
     BUILTIN_NAMING_TEMPLATES,
     DOWNLOADER_TEMPLATE_ID,
@@ -105,6 +113,12 @@ from .templates import (
 )
 
 __all__ = [
+    "LibraryToken",
+    "LoadedNamingLibrary",
+    "MissingNamingLibrary",
+    "NamingLibraryStore",
+    "NamingLibraryStoreError",
+    "default_naming_library_path",
     "BUILTIN_NAMING_TEMPLATES",
     "DOWNLOADER_TEMPLATE_ID",
     "MUSIC_RENAMER_TEMPLATE_ID",
