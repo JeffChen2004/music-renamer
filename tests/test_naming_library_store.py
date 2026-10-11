@@ -49,7 +49,7 @@ def _lock_owner(path, acquired, release):
             raise RuntimeError("Parent did not release test owner")
 
 
-def _writer(path, start, ready, results, token):
+def _writer(path, start, ready, results, candidate, token):
     sys.dont_write_bytecode = True
     ready.set()
     if not start.wait(15):
@@ -57,9 +57,9 @@ def _writer(path, start, ready, results, token):
     store = NamingLibraryStore(path)
     try:
         if token is None:
-            loaded = store.initialize(NamingLibrary())
+            loaded = store.initialize(candidate)
         else:
-            loaded = store.save(draft(store.load().library), token)
+            loaded = store.save(candidate, token)
         results.put(("success", loaded.token.revision))
     except NamingLibraryStoreError as exc:
         results.put((exc.code, None))
@@ -158,8 +158,12 @@ def test_real_two_process_init_and_cas(store, initialize):
     ctx = mp.get_context("spawn")
     start, ready = ctx.Event(), [ctx.Event(), ctx.Event()]
     results = ctx.Queue()
-    token = None if initialize else store.initialize(NamingLibrary()).token
-    processes = [ctx.Process(target=_writer, args=(str(store.path), start, ready[index], results, token))
+    if initialize:
+        candidate, token = NamingLibrary(), None
+    else:
+        base = store.initialize(NamingLibrary())
+        candidate, token = draft(base.library), base.token
+    processes = [ctx.Process(target=_writer, args=(str(store.path), start, ready[index], results, candidate, token))
                  for index in range(2)]
     try:
         for process in processes:
@@ -171,7 +175,9 @@ def test_real_two_process_init_and_cas(store, initialize):
         for process in processes:
             process.join(10)
             assert process.exitcode == 0
-        assert store.load().token.revision == (0 if initialize else 1)
+        final = store.load()
+        assert final.token.revision == (0 if initialize else 1)
+        assert final.library == (candidate if initialize else replace(candidate, revision=1))
     finally:
         for process in processes:
             if process.is_alive():
