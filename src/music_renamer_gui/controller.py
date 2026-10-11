@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .settings import ExtractionRuleConfig
+from .naming_binding import LoadedNamingBinding, NamingMode
+from music_renamer_core.naming_library_store import LoadedNamingLibrary
 
 from music_renamer_core import (
     ArtistAliasRule,
@@ -117,6 +119,52 @@ class PreflightDisposition(str, Enum):
     STALE = "stale"
 
 
+class NamingReadiness(str, Enum):
+    PENDING = "pending"
+    LEGACY_READY = "legacy_ready"
+    SHARED_READY = "shared_ready"
+    BLOCKED = "blocked"
+
+
+class NamingActivationError(ValueError):
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+@dataclass(frozen=True, slots=True)
+class NamingConfigurationSnapshot:
+    """Committed observations, not Session drafts. Validation performs no IO."""
+
+    binding: LoadedNamingBinding
+    library: LoadedNamingLibrary
+    extraction_rules: ExtractionRuleConfig
+
+    def __post_init__(self) -> None:
+        self.validated_values()
+
+    def validated_values(self):
+        if (not isinstance(self.binding, LoadedNamingBinding)
+                or not isinstance(self.library, LoadedNamingLibrary)
+                or not isinstance(self.extraction_rules, ExtractionRuleConfig)):
+            raise NamingActivationError("invalid_configuration")
+        binding = replace(self.binding.binding)
+        replace(self.binding)
+        replace(self.library)
+        replace(self.extraction_rules)
+        if binding.mode is not NamingMode.SHARED:
+            raise NamingActivationError("shared_binding_required")
+        if Path(binding.library_path) != self.library.token.path:
+            raise NamingActivationError("library_path_mismatch")
+        library = replace(self.library.library, templates=tuple(
+            replace(entry) for entry in self.library.library.templates))
+        definition = library.resolve_template(binding.selected_template_id)
+        alias = validate_artist_alias_rules(library.artist_aliases)
+        cleanup = validate_title_cleanup_rules(library.title_cleanup_rules)
+        return (definition.template, validate_filename_template(definition.template),
+                alias.normalized_rules, cleanup.normalized_rules, self.extraction_rules)
+
+
 @dataclass(frozen=True, slots=True)
 class DerivedUiState:
     browse_enabled: bool
@@ -140,7 +188,12 @@ class ApplicationController:
         title_cleanup_rules: tuple[TitleCleanupRule, ...] = (),
         extraction_rules: ExtractionRuleConfig | None = None,
         settings_warning_details: str | None = None,
+        naming_readiness: NamingReadiness = NamingReadiness.LEGACY_READY,
     ) -> None:
+        if naming_readiness not in (NamingReadiness.LEGACY_READY, NamingReadiness.PENDING):
+            raise NamingActivationError("invalid_initial_readiness")
+        if not isinstance(naming_readiness, NamingReadiness):
+            raise TypeError("naming_readiness must be NamingReadiness")
         if application_settings is not None:
             if artist_alias_rules or title_cleanup_rules or extraction_rules is not None:
                 raise ValueError(
@@ -169,6 +222,13 @@ class ApplicationController:
         self.extraction_rules = extraction_rules or ExtractionRuleConfig()
         self.settings_warning_details = settings_warning_details
         self.input_revision = 0
+        self.naming_readiness = naming_readiness
+        self.naming_error: str | None = None
+        self.naming_generation = 0
+        self.naming_configuration: NamingConfigurationSnapshot | None = None
+        self._plan_naming_generation: int | None = None
+        self._active_scan_generation: int | None = None
+        self._active_preflight_generation: int | None = None
         self.active_plan: RenamePlan | None = None
         self.plan_revision: int | None = None
         self.busy_task = BusyTask.NONE
@@ -192,6 +252,52 @@ class ApplicationController:
         self._active_undo_id: int | None = None
         self._active_undo_revision: int | None = None
         self._active_undo_transaction_id = None
+
+    @property
+    def naming_ready(self) -> bool:
+        return self.naming_readiness in (NamingReadiness.LEGACY_READY, NamingReadiness.SHARED_READY)
+
+    def set_naming_readiness(self, readiness: NamingReadiness, *, error: str | None = None) -> bool:
+        """Source availability only; never drops an in-flight mutation outcome."""
+        if not isinstance(readiness, NamingReadiness):
+            raise TypeError("Expected NamingReadiness")
+        if error is not None and (readiness is not NamingReadiness.BLOCKED or not isinstance(error, str)):
+            raise NamingActivationError("invalid_readiness_error")
+        if readiness is NamingReadiness.SHARED_READY and self.naming_configuration is None:
+            raise NamingActivationError("shared_configuration_required")
+        if readiness is NamingReadiness.LEGACY_READY and self.naming_configuration is not None:
+            raise NamingActivationError("legacy_activation_not_supported")
+        if (readiness, error) == (self.naming_readiness, self.naming_error):
+            return False
+        self.naming_readiness, self.naming_error = readiness, error
+        self.naming_generation += 1
+        self._invalidate_plan()
+        self.latest_preflight = None
+        return True
+
+    def apply_naming_configuration(self, snapshot: NamingConfigurationSnapshot) -> bool:
+        """Validate everything, then apply once while media idle; return value change."""
+        if self.busy_task is not BusyTask.NONE:
+            raise NamingActivationError("media_busy")
+        if not isinstance(snapshot, NamingConfigurationSnapshot):
+            raise NamingActivationError("invalid_configuration")
+        template, validation, aliases, cleanup, extraction = snapshot.validated_values()
+        changed = (template, aliases, cleanup, extraction) != (
+            self.template_text, self.artist_alias_rules, self.title_cleanup_rules, self.extraction_rules)
+        source_changed = snapshot != self.naming_configuration
+        gate_changed = self.naming_readiness is not NamingReadiness.SHARED_READY
+        self.template_text, self.template_validation = template, validation
+        self.artist_alias_rules, self.title_cleanup_rules, self.extraction_rules = aliases, cleanup, extraction
+        self.naming_configuration = snapshot
+        self.naming_readiness, self.naming_error = NamingReadiness.SHARED_READY, None
+        if changed:
+            self.input_revision += 1
+        if changed or source_changed or gate_changed:
+            self.naming_generation += 1
+            self._invalidate_plan()
+            self.latest_preflight = None
+            self.batch_message = "尚無預覽"
+        return changed
 
     def select_folder(self, folder: str | Path) -> bool:
         selected = Path(os.path.abspath(os.fspath(folder)))
@@ -284,6 +390,7 @@ class ApplicationController:
             ),
         )
         self._active_scan_id = request.task_id
+        self._active_scan_generation = self.naming_generation
         self._active_scan_preserve_message = preserve_message
         self._invalidate_plan()
         self.busy_task = BusyTask.SCANNING
@@ -301,10 +408,13 @@ class ApplicationController:
             return False
         preserve_message = self._active_scan_preserve_message
         previous_message = self.batch_message
+        generation = self._active_scan_generation
         self._active_scan_id = None
+        self._active_scan_generation = None
         self._active_scan_preserve_message = False
         self.busy_task = BusyTask.NONE
-        if result.revision != self.input_revision:
+        if (result.revision != self.input_revision or not self.naming_ready
+                or generation != self.naming_generation):
             return False
         if result.failure is not None:
             self._invalidate_plan()
@@ -315,7 +425,7 @@ class ApplicationController:
             self._invalidate_plan()
             self.batch_message = "掃描失敗：未產生重新命名計畫。"
             return True
-        self.accept_plan(result.plan, revision=result.revision)
+        self.accept_plan(result.plan, revision=result.revision, naming_generation=generation)
         if preserve_message:
             self.batch_message = previous_message
         else:
@@ -338,6 +448,7 @@ class ApplicationController:
         self._next_task_id += 1
         request = PreflightRequest(self._next_task_id, self.input_revision, plan)
         self._active_preflight_id = request.task_id
+        self._active_preflight_generation = self.naming_generation
         self.latest_preflight = None
         self.busy_task = BusyTask.PREFLIGHT
         self.batch_message = "正在檢查檔案系統…"
@@ -355,12 +466,16 @@ class ApplicationController:
             return PreflightDisposition.STALE
         plan = self.active_plan
         if (
-            result.revision != self.input_revision
+            not self.naming_ready
+            or self._active_preflight_generation != self.naming_generation
+            or result.revision != self.input_revision
             or self.plan_revision != self.input_revision
             or plan is None
             or result.plan_id != plan.plan_id
         ):
             self._active_preflight_id = None
+            self._active_preflight_generation = None
+            self.latest_preflight = None
             self.busy_task = BusyTask.NONE
             return PreflightDisposition.STALE
         if result.failure is not None or result.preflight_result is None:
@@ -393,6 +508,7 @@ class ApplicationController:
         ):
             return False
         self._active_preflight_id = None
+        self._active_preflight_generation = None
         self.busy_task = BusyTask.NONE
         self.batch_message = "已取消重新命名，預覽未變更。"
         return True
@@ -404,7 +520,9 @@ class ApplicationController:
 
         plan = self.active_plan
         if (
-            self.busy_task is not BusyTask.PREFLIGHT
+            not self.naming_ready
+            or self._active_preflight_generation != self.naming_generation
+            or self.busy_task is not BusyTask.PREFLIGHT
             or preflight_task_id != self._active_preflight_id
             or plan is None
             or self.plan_revision != self.input_revision
@@ -576,13 +694,17 @@ class ApplicationController:
             f"{counts[RenameStatus.UNCHANGED]} 個不變"
         )
 
-    def accept_plan(self, plan: RenamePlan, *, revision: int) -> bool:
+    def accept_plan(self, plan: RenamePlan, *, revision: int, naming_generation: int | None = None) -> bool:
         """Install a plan only when it matches the current inputs."""
 
-        if revision != self.input_revision:
+        # Untagged plans retain compatibility only before any naming transition.
+        generation = 0 if naming_generation is None else naming_generation
+        if (not self.naming_ready or revision != self.input_revision
+                or generation != self.naming_generation):
             return False
         self.active_plan = plan
         self.plan_revision = revision
+        self._plan_naming_generation = generation
         self.batch_message = "預覽已就緒"
         return True
 
@@ -607,6 +729,7 @@ class ApplicationController:
             browse_enabled=idle,
             scan_enabled=(
                 idle
+                and self.naming_ready
                 and self.selected_folder is not None
                 and self.template_validation.is_valid
             ),
@@ -620,6 +743,7 @@ class ApplicationController:
     def _invalidate_plan(self) -> None:
         self.active_plan = None
         self.plan_revision = None
+        self._plan_naming_generation = None
 
     def _invalidate_for_refresh(self) -> None:
         self.input_revision += 1
@@ -627,7 +751,8 @@ class ApplicationController:
 
     def _has_current_actionable_plan(self) -> bool:
         plan = self.active_plan
-        if plan is None or self.plan_revision != self.input_revision:
+        if (not self.naming_ready or plan is None or self.plan_revision != self.input_revision
+                or self._plan_naming_generation != self.naming_generation):
             return False
         if not self.template_validation.is_valid:
             return False
