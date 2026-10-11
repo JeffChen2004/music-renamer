@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from weakref import ref
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QCloseEvent
@@ -23,7 +24,9 @@ from PySide6.QtWidgets import (
 from music_renamer_core import RenameStatus, TransactionOutcome, UndoOutcome
 
 from .alias_editor import ArtistAliasDialog
-from .controller import ApplicationController, BusyTask, PreflightDisposition
+from .controller import ApplicationController, BusyTask, NamingReadiness, PreflightDisposition
+from .naming_application import NamingApplicationHost
+from .naming_binding import default_naming_binding_path
 from .dialogs import DialogService, QtDialogService
 from .extraction_editor import ExtractionSettingsDialog
 from .format_editor import FilenameFormatEditor
@@ -71,6 +74,9 @@ class MainWindow(QMainWindow):
         self.alias_settings = alias_settings
         self.title_cleanup_settings = title_cleanup_settings
         self.extraction_settings = extraction_settings
+        self.naming_host = None
+        # Future Manager owners participate in the same nonblocking close policy.
+        self.naming_close_owners = []
         self.setWindowTitle("Music Renamer 音樂檔名整理工具")
         self.resize(900, 720)
 
@@ -97,6 +103,8 @@ class MainWindow(QMainWindow):
         self.preview_table.horizontalHeader().setStretchLastSection(True)
 
         self.summary_label = QLabel()
+        self.naming_status_label = QLabel()
+        self.naming_status_label.setWordWrap(True)
         self.batch_message_label = QLabel()
         self.rename_button = QPushButton("重新命名")
         self.undo_button = QPushButton("復原")
@@ -124,6 +132,7 @@ class MainWindow(QMainWindow):
         root_layout.addWidget(self.preview_table, stretch=1)
 
         root_layout.addWidget(self.batch_message_label)
+        root_layout.addWidget(self.naming_status_label)
 
         footer_layout = QHBoxLayout()
         footer_layout.addWidget(self.summary_label, stretch=1)
@@ -143,6 +152,30 @@ class MainWindow(QMainWindow):
         self.undo_button.clicked.connect(self._undo_requested)
         self.render_state()
 
+    def start_naming_startup(self, *, binding_path=None, runner=None) -> None:
+        if self.naming_host is not None:
+            raise RuntimeError("Naming startup already started")
+        self.controller.set_naming_readiness(NamingReadiness.PENDING)
+        owner = ref(self)
+        try:
+            self.naming_host = NamingApplicationHost(
+                self.controller,
+                binding_path=default_naming_binding_path() if binding_path is None else binding_path,
+                runner=runner,
+                owner_current=lambda: owner() is not None and owner().naming_host is host_reference(),
+            )
+            host_reference = ref(self.naming_host)
+            self.naming_close_owners.append(self.naming_host)
+            self.naming_host.changed.connect(self.render_state)
+            self.naming_host.start()
+        except Exception as error:
+            self.controller.set_naming_readiness(
+                NamingReadiness.BLOCKED, error=getattr(error, "code", str(error)))
+        self.render_state()
+
+    def _local_naming_editable(self) -> bool:
+        return self.controller.naming_readiness is NamingReadiness.LEGACY_READY
+
     def render_state(self) -> None:
         ui_state = self.controller.derive_ui_state()
         folder_text = (
@@ -160,19 +193,21 @@ class MainWindow(QMainWindow):
         self.rename_button.setEnabled(ui_state.rename_enabled)
         self.undo_button.setEnabled(ui_state.undo_enabled)
         self.alias_button.setEnabled(
-            ui_state.alias_editor_enabled and self.alias_settings is not None
+            self._local_naming_editable() and ui_state.alias_editor_enabled and self.alias_settings is not None
         )
         self.alias_button.setToolTip(
-            ""
+            "共享／未就緒命名設定不可透過本機編輯器修改。"
+            if not self._local_naming_editable() else ""
             if self.alias_settings is not None
             else "藝人別名設定目前無法使用。"
         )
         self.title_cleanup_button.setEnabled(
-            ui_state.alias_editor_enabled
+            self._local_naming_editable() and ui_state.alias_editor_enabled
             and self.title_cleanup_settings is not None
         )
         self.title_cleanup_button.setToolTip(
-            ""
+            "共享／未就緒命名設定不可透過本機編輯器修改。"
+            if not self._local_naming_editable() else ""
             if self.title_cleanup_settings is not None
             else "標題清理設定目前無法使用。"
         )
@@ -191,6 +226,11 @@ class MainWindow(QMainWindow):
             self.controller.settings_warning_details or ""
         )
         self.statusBar().showMessage(ui_state.busy_message)
+        self.naming_status_label.setText(
+            self.naming_host.status_text if self.naming_host is not None else
+            "命名設定無法使用：" + self.controller.naming_error
+            if self.controller.naming_error else "本機命名設定已就緒"
+        )
 
     def _browse_folder(self) -> None:
         initial = (
@@ -216,7 +256,7 @@ class MainWindow(QMainWindow):
         self._start_scan()
 
     def _artist_aliases_requested(self) -> None:
-        if self.alias_settings is None:
+        if not self._local_naming_editable() or self.alias_settings is None:
             return
         dialog = ArtistAliasDialog(
             self.controller.artist_alias_rules,
@@ -235,7 +275,7 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def _title_cleanup_requested(self) -> None:
-        if self.title_cleanup_settings is None:
+        if not self._local_naming_editable() or self.title_cleanup_settings is None:
             return
         dialog = TitleCleanupDialog(
             self.controller.title_cleanup_rules,
@@ -397,6 +437,12 @@ class MainWindow(QMainWindow):
         self._start_scan(preserve_message=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        # Ask every naming owner; one pending operation keeps the event loop alive.
+        permitted = all([owner.request_close() for owner in self.naming_close_owners])
+        if not permitted:
+            event.ignore()
+            self.render_state()
+            return
         if self.controller.busy_task is not BusyTask.NONE:
             event.ignore()
             self.dialog_service.show_operation_in_progress(

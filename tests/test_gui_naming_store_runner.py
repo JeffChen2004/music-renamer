@@ -135,6 +135,80 @@ def test_qt_submission_rejection_releases_session_pending(qtbot, tmp_path, monke
     assert runner._active is None
 
 
+@pytest.mark.parametrize("cancel_successor", [False, True])
+def test_terminal_write_bounded_successor_handoff(qtbot, tmp_path, monkeypatch, cancel_successor):
+    from music_renamer_gui import naming_store_runner as bridge
+    release, terminal_sent = Event(), Event()
+    calls, received, heartbeat = [], [], []
+    original_run = bridge._Runnable.run
+    first = request(tmp_path, Operation.INITIALIZE, candidate=NamingLibrary())
+    second = request(tmp_path, Operation.INITIALIZE, candidate=NamingLibrary())
+    cancellation = Event()
+    def held_run(worker):
+        original_run(worker)
+        if worker.request == first:
+            terminal_sent.set()
+            assert release.wait(10)
+    monkeypatch.setattr(bridge._Runnable, "run", held_run)
+    class Store:
+        def __init__(self, path):
+            self.path = path
+        def initialize(self, candidate, **kwargs):
+            calls.append(candidate)
+            return LoadedNamingLibrary(candidate, LibraryToken(self.path, candidate.revision, "a" * 64))
+    runner = ThreadPoolStoreRunner(library_factory=Store)
+    def on_first(result):
+        received.append(result)
+        runner.submit(second, cancellation, received.append)
+    timer = QTimer()
+    timer.timeout.connect(lambda: heartbeat.append(True))
+    timer.start(5)
+    runner.submit(first, Event(), on_first)
+    try:
+        qtbot.waitUntil(lambda: terminal_sent.is_set() and bool(received) and bool(heartbeat))
+        assert len(calls) == 1 and runner._active.request == second
+        with pytest.raises(SubmissionRejected, match="busy"):
+            runner.submit(request(tmp_path), Event(), received.append)
+        runner._deliver(received[0])
+        assert runner._active.request == second and len(received) == 1
+        if cancel_successor:
+            cancellation.set()
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: len(received) == 2)
+    timer.stop()
+    assert received[0].outcome is Outcome.COMMITTED
+    if cancel_successor:
+        assert received[1].outcome is Outcome.NOT_COMMITTED
+        assert received[1].failure.code == "cancelled_before_commit"
+        assert len(calls) == 1
+    else:
+        assert received[1].outcome is Outcome.COMMITTED and len(calls) == 2
+    assert runner._active is None
+
+
+def test_pending_io_still_rejects_unrelated_submission(qtbot, tmp_path):
+    entered, release = Event(), Event()
+    results = []
+    class Store:
+        def __init__(self, path):
+            self.path = path
+        def load(self):
+            entered.set()
+            assert release.wait(10)
+            return MissingNamingLibrary(self.path)
+    runner = ThreadPoolStoreRunner(library_factory=Store)
+    runner.submit(request(tmp_path), Event(), results.append)
+    try:
+        qtbot.waitUntil(entered.is_set)
+        with pytest.raises(SubmissionRejected, match="busy"):
+            runner.submit(request(tmp_path), Event(), results.append)
+        assert results == []
+    finally:
+        release.set()
+    qtbot.waitUntil(lambda: len(results) == 1)
+
+
 def test_unexpected_runner_error_is_delivered_as_unknown(qtbot, tmp_path, monkeypatch):
     runner = ThreadPoolStoreRunner()
     def fail(*args):

@@ -1,8 +1,9 @@
 # Naming Session / Background Store Bridge — internal contract
 
-Phase 3 Slice 2 提供 `naming_session.py` 與 `naming_store_runner.py`，沒有接入
-application startup、Controller、Main Window 或 Template Manager。Import／建立
-session／runner 不讀寫設定、不建立 APPDATA、不啟用 shared mode。
+Phase 3 Slice 2 最初提供獨立的 `naming_session.py` 與 `naming_store_runner.py`。
+Slice 3B-2 已透過 [Application Host](naming-application.md) 接入 application startup、
+Controller 與 Main Window；Template Manager 入口仍待 Slice 3B-3 接線。Import／建立
+session／runner 本身不讀寫設定、不建立 APPDATA、不啟用 shared mode。
 
 權威持久化契約仍是 [Library](naming-library.md)、
 [Library Store](naming-library-store.md) 與 [Binding](naming-binding.md)。
@@ -55,7 +56,7 @@ Draft 已存在時，後續 edit 保持原 base。Reload 成功只更新 observa
 `discard_draft()` 後再建立，不能默默附加新 token。Path 切換保留舊 Library draft
 及其 path/token；不同 path 的 draft 不能 Save 到新 path，須先明確處理／discard。
 
-Single-flight：pending 時新操作報 busy，沒有隱藏 queue／retry。Pending write
+Single-flight：pending 時新操作報 busy，沒有無界 queue／retry。Pending write
 禁止相關 resource 的 draft edit/discard；另一 resource 的 intent 仍可改變，
 completion 因而可能 stale。Store 負責 committed revision，不由 caller 遞增。
 
@@ -87,7 +88,12 @@ Library／Binding 獨立保存，每次結果各自記錄；沒有 save_all、�
 
 `ThreadPoolStoreRunner` 在 QApplication main thread 建構／submit。背景 QRunnable
 只呼叫正式 Stores；QObject slot 以明確 QueuedConnection 在 main thread 交付。
-QThreadPool `tryStart` 明確拒絕無法立即接受的工作，不建立 queue。
+QThreadPool 維持一條 worker thread。第一筆 dispatch 使用 `tryStart`；確認前一筆
+terminal outcome 已交付後，若原 QRunnable 尚未退出，可透過 `start` 交接一筆
+successor。它保持 active ownership，其他 submit 仍報 busy，因此最多一筆等待的
+successor；pool 在原 runnable 返回後才執行它，不重疊 Store IO。不使用 timer、
+sleep、retry 或增加 thread concurrency。Terminal outcome 不等同 runnable 已退出；
+等待中的 successor 仍是 pending，可取消，不能當作已執行或已提交。
 
 SubmissionRejected 表示確認尚未啟動，coordinator 記錄失敗並清除 pending。
 未知 dispatch exception 不假裝未啟動：提出 cancellation 並保留 ownership，等待
@@ -106,8 +112,10 @@ interrupt API，只能 dispatch 前／讀完後檢查；`cancelled_read` 不聲�
 本層沒有 publication-stage telemetry。
 
 `request_close()` pending 時回 False 並提出取消；terminal 後回 True，unknown
-reconciliation state 仍保留。這只是 nonblocking policy，**正式 Main Window
-closeEvent 尚未整合**。沒有 thread terminate 或 main-thread waitForDone。
+reconciliation state 仍保留。Slice 2 提供的是 nonblocking policy API；Slice 3B-2
+已透過 Application Host 接入正式 Main Window closeEvent 的 pending close guard，
+詳見 [Naming Application](naming-application.md)。Template Manager 的 Main Window
+入口接線仍留待 Slice 3B-3。沒有 thread terminate 或 main-thread waitForDone。
 
 ## Verification / future boundary
 

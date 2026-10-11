@@ -111,6 +111,7 @@ class ThreadPoolStoreRunner(QObject):
         self._library_factory, self._binding_factory = library_factory, binding_factory
         self._active: _Runnable | None = None
         self._callback: Callable | None = None
+        self._handoff_available = False
         self.last_result: StoreResult | None = None
         self.delivery_failure: str | None = None
 
@@ -127,10 +128,19 @@ class ThreadPoolStoreRunner(QObject):
             worker.signals.finished.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
         except Exception as error:
             raise SubmissionRejected("submission_failed") from error
+        handoff = self._handoff_available
+        self._handoff_available = False
         self._active, self._callback = worker, on_result
         _LIVE_RUNNERS.add(self)
         try:
             accepted = self._pool.tryStart(worker)
+            if not accepted and handoff:
+                # Store IO has ended, but the previous run() may still be returning.
+                # The private one-thread pool starts this successor only after that
+                # runnable exits. _active bounds the queue to ONE owned successor;
+                # unrelated submissions remain busy until its terminal delivery.
+                self._pool.start(worker)
+                accepted = True
         except Exception as error:
             # An unexpected dispatch exception is not proof that Qt rejected work.
             # Keep owner/cancellation/result delivery alive rather than claim no IO.
@@ -153,6 +163,7 @@ class ThreadPoolStoreRunner(QObject):
         self.delivery_failure = None
         callback = self._callback
         self._active, self._callback = None, None
+        self._handoff_available = True
         try:
             callback(result)
         except Exception as error:

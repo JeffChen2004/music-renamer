@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 from PySide6.QtWidgets import QApplication
 
-from .controller import ApplicationController
+from .controller import ApplicationController, NamingReadiness
 from .main_window import MainWindow
 from .settings import (
     ApplicationSettings,
@@ -46,6 +46,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     controller = ApplicationController(
         application_settings=startup.settings,
         settings_warning_details=warning_details,
+        naming_readiness=NamingReadiness.PENDING,
     )
     window = MainWindow(
         controller,
@@ -53,5 +54,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         title_cleanup_settings=title_cleanup_settings,
         extraction_settings=title_cleanup_settings,
     )
+    window.start_naming_startup()
     window.show()
     return application.exec()

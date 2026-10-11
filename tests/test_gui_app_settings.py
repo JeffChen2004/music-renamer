@@ -48,6 +48,11 @@ class CapturingWindow:
     def show(self) -> None:
         self.shown = True
 
+    def start_naming_startup(self) -> None:
+        from music_renamer_gui.controller import NamingReadiness
+        assert self.controller.naming_readiness is NamingReadiness.PENDING
+        self.startup_requested = True
+
 
 def _run_app(monkeypatch, appdata: Path) -> CapturingWindow:
     CapturingWindow.instances.clear()
