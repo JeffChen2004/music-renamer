@@ -116,6 +116,7 @@ class NamingApplicationHost(QObject):
         self._selection = None
         self._request_intent = None
         self._admitting = False
+        self._cancelled_admission = None
         self._started = False
         self._closing = False
         self._close_reservation = None
@@ -254,7 +255,7 @@ class NamingApplicationHost(QObject):
             intent.phase if intent else None, state.pending, intent.failure if intent else None,
             intent.committed_save if intent else None, state.reconciliations)
 
-    def _selection_idle(self):
+    def _selection_idle(self, *, allow_dirty=False):
         if get_ident() != self._owner_thread:
             raise NamingSessionError("wrong_thread")
         if self._close_reservation is not None:
@@ -268,7 +269,7 @@ class NamingApplicationHost(QObject):
         active = self.controller.naming_configuration
         if active is None:
             raise NamingSessionError("shared_configuration_required")
-        if self.controller.template_text != active.validated_values()[0]:
+        if not allow_dirty and self.controller.template_text != active.validated_values()[0]:
             raise NamingSessionError("dirty_working_text")
         return active
 
@@ -333,6 +334,20 @@ class NamingApplicationHost(QObject):
         self._selection = replace(self._selection, manager_notice=notice)
         self._dispatch_selection(self.session.load_library)
         return self._selection.identity
+
+    def manager_notice_current(self, notice: ManagerTerminalNotice) -> bool:
+        """Readonly source ownership for GUI failure presentation, not adoption."""
+        if not self.selection_owner_available:
+            return False
+        source, active, state = self._manager_source, self.controller.naming_configuration, self.session.state
+        manager = source.manager() if source is not None else None
+        return (source is not None and active is not None and manager is not None and isValid(manager)
+                and isinstance(notice, ManagerTerminalNotice) and notice.owner_id == source.owner_id
+                and manager.owns_terminal_notice(notice)
+                and notice.operation_id not in source.previous_operations
+                and source.generation == self.controller.naming_generation
+                and state.binding == active.binding == source.binding
+                and notice.path == state.library_path == source.path)
 
     @property
     def reviewed_library(self) -> LoadedNamingLibrary | None:
@@ -418,9 +433,10 @@ class NamingApplicationHost(QObject):
             if self._close_reservation is not None:
                 self._selection_failure(StoreFailure("busy", "dispatch", self.session.binding_path))
                 return
-            if self._closing or (not manager_review and self.controller.busy_task is not BusyTask.NONE):
+            cancelled_admission = self._cancelled_admission == intent.identity
+            if self._closing or cancelled_admission or (not manager_review and self.controller.busy_task is not BusyTask.NONE):
                 self._selection_failure(StoreFailure(
-                    "selection_cancelled" if self._closing else "media_busy",
+                    "selection_cancelled" if self._closing or cancelled_admission else "media_busy",
                     "dispatch", self.session.binding_path))
                 return
             self._recovery_timer.start()
@@ -438,6 +454,8 @@ class NamingApplicationHost(QObject):
             # Session pending owns accepted submissions from here. Rejected or
             # cancelled admission leaves no permanent Host busy reservation.
             self._admitting = previous_admission
+            if self._cancelled_admission == intent.identity:
+                self._cancelled_admission = None
 
     def _selection_failure(self, failure):
         self._selection = replace(self._selection, phase=SelectionPhase.BLOCKED, failure=failure)
@@ -518,9 +536,11 @@ class NamingApplicationHost(QObject):
             if requirements else self.session.load_binding())
         return self._selection.identity
 
-    def adopt_selection_sources(self, intent_id: UUID) -> None:
+    def adopt_selection_sources(self, intent_id: UUID, *, discard_working_text=False) -> None:
         """Explicitly adopt reviewed current values, not proof of an unknown Save."""
-        self._selection_idle()
+        if type(discard_working_text) is not bool:
+            raise TypeError("Expected explicit discard consent")
+        self._selection_idle(allow_dirty=discard_working_text)
         intent, state = self._selection, self.session.state
         if (intent is None or intent.identity != intent_id or not self._intent_current()
                 or intent.phase is not SelectionPhase.REVIEW_READY
@@ -540,6 +560,11 @@ class NamingApplicationHost(QObject):
         self.session.discard_draft(Resource.BINDING)
         self.session.set_binding_draft(state.binding.binding)
         self._selection = replace(intent, phase=SelectionPhase.ACTIVATED)
+        if intent.manager_notice is not None:
+            # Advance the existing registration as part of this owned adoption,
+            # before synchronous observers can submit a subsequent Manager Save.
+            self._manager_source = replace(self._manager_source,
+                generation=self.controller.naming_generation, binding=state.binding)
         self.changed.emit()
 
     def recover_delivery(self):
@@ -568,6 +593,17 @@ class NamingApplicationHost(QObject):
         else:
             self._recovery_timer.stop()
         return permitted
+
+    def cancel_close_admission(self):
+        """Cancel only the current not-yet-submitted intent, without sealing.
+
+        Coordinator has already vetoed close. No event, result or Session request
+        is invented; dispatch observes this ID before any IO, then clears it.
+        """
+        if get_ident() != self._owner_thread:
+            raise NamingSessionError("wrong_thread")
+        if self._admitting and self._selection is not None:
+            self._cancelled_admission = self._selection.identity
 
     def close_preflight(self):
         """Read-only checkpoint; its ownership predicate may synchronously reenter."""

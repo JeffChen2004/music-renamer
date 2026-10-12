@@ -156,7 +156,7 @@ gate still closed until the caller decides.
 
 `adopt_selection_sources(intent_id)` is explicit consent to adopt those current
 reviewed values and discard the retained Binding candidate. It requires media
-idle, clean working text, a current exact review ID/generation/revision, unchanged
+idle, clean working text (or explicit `discard_working_text=True` consent), a current exact review ID/generation/revision, unchanged
 Session generations, and fully validated committed sources. It uses one formal
 Controller activation, acknowledges only reconciliations observed at that Binding,
 then recreates a clean cursor through Session APIs. Foreign or superseded consent
@@ -164,10 +164,10 @@ is rejected. Reading/adopting current values does **not** prove which historical
 UNKNOWN Save committed; its original outcome remains UNKNOWN in Session history.
 No reload automatically retries a Save or silently adopts an external change.
 
-The Selector provides working-text discard/cancel confirmation, but interactive
-unknown reconciliation/adoption and Manager integration remain deferred. Existing
-Main Window close guard waits for pending operations but is not a new interactive
-reconciliation workflow. The Host retains unresolved records in memory; there is
+The Selector provides working-text discard/cancel confirmation. Manager integration
+now provides explicit adoption of Application-reviewed Library values and multi-owner
+exit consent. It is not a general interactive unknown reconciliation workflow.
+The Host retains unresolved records in memory; there is
 no persistent recovery/history and no filesystem watcher.
 
 ## Main Window Shared Template Selector — Slice 3B-3B1
@@ -217,21 +217,22 @@ Binding COMMITTED shows persisted/active divergence while Library Reload runs.
 Only confirmed Host activation updates the editor and active ComboBox selection.
 Failed activation, stale and UNKNOWN remain explicit, with no retry, compensation
 or implicit fallback. This slice displays blocked recovery requirements but adds
-no Reload/adoption buttons; callers of the existing Host review APIs remain explicit.
+no general Binding recovery button; Library reviews originating from Manager Save
+have an explicit adoption button, described below.
 Preview/preflight invalidation, Undo preservation and pending close remain owned
 by the existing Controller/Host contracts. Shared Alias/Cleanup stay read-only.
 
 ## Deferred boundaries
 
-Template Manager wiring and further recovery UI are deferred beyond 3B-3B1.
+General Binding recovery UI remains deferred.
 Shared Alias/Cleanup editing is Slice 4. Legacy import, initialization, mode and
 Library path switching are Slice 5. Existing Core, Stores, Binding schema, local
 settings v3 and media mutation semantics are unchanged.
 
 ## Template Manager integration foundation — 3B-3B2a
 
-This is a public Host seam, **not a Main Window Manager entry**. The Window,
-startup, Controller, Format Editor and existing Selector have not changed.
+These Host seams are used by the Main Window integration below. Startup,
+Controller activation and Format Editor contracts remain unchanged.
 
 `register_template_manager(manager)` links one caller-owned, idle Manager to
 the current Shared-ready committed Binding/resource and naming generation. It
@@ -262,8 +263,9 @@ protects this LOAD from synchronous `changed`/Close reentrancy.
 
 `reviewed_library` exposes only the current Application-confirmed LOAD at
 `REVIEW_READY`; even identical naming values leave the Gate closed. Explicit
-`adopt_selection_sources(intent_id)` remains clean-working-text-only; this slice
-adds no consent UI or working-template override. New Manager pending writes,
+`adopt_selection_sources(intent_id)` defaults to clean-working-text-only. Explicit
+`discard_working_text=True` allows one validated atomic activation after consent;
+it does not preserve working text as an override or use temporary setters. New Manager pending writes,
 unresolved outcomes or later confirmed Saves prevent adopting an older Manager
 review. A subsequent current committed notice can start another explicit review
 while the same owned review Gate is closed. Only this Host's deliberate Gate
@@ -271,7 +273,7 @@ transition advances its registration checkpoint; late callbacks never recapture
 an externally changed generation. An expired bounded Manager history requires
 fresh source review rather than trusting an unverifiable notice.
 
-### Multi-owner close foundation (not Window enforcement)
+### Multi-owner close protocol
 
 `close_preflight()` does not perform Store IO or permanently close an owner; its
 external ownership predicate may synchronously reenter. Local checkpoint fields
@@ -305,12 +307,57 @@ checkpoint, close is rejected, but COMMITTED/UNKNOWN and reconciliation remain
 recorded. The coordinator does not pump a Qt loop, wait for workers or retry IO.
 
 The caller must include **all** owners and the actual open Dialog, obtain consent,
-then collect fresh checkpoints. Dirty discard/prompts, Dialog visibility and
-Main Window exit enforcement are **deferred to 3B-3B2b**. Current Main Window still
-uses its existing application-only close guard; it does not yet protect a Manager
-through these new APIs. Never invoke standalone sticky `request_close()` on one
+then collect fresh checkpoints. Main Window now enforces this protocol for its
+Application Host, retained Manager Host and actual open Dialog. Never invoke standalone sticky `request_close()` on one
 owner before learning whether another owner vetoes.
 
 Related: [naming-activation.md](naming-activation.md),
 [naming-session.md](naming-session.md), [naming-binding.md](naming-binding.md),
 [template-manager.md](template-manager.md).
+
+## Main Window Manager integration — 3B-3B2b
+
+The Shared-ready, media-idle Window exposes “管理範本…” using one WindowModal
+Dialog opened with `open()`. Main Window retains its Manager/Runner independently
+of the Dialog. Manager and Selector admissions are mutually exclusive; Legacy,
+pending, blocked and unresolved states cannot open a new Manager. Direct handlers
+check availability too. Current confirmed persisted Binding ID protects deletion;
+invalid/unknown context changes protection to `None`, not an empty tuple.
+
+Session-accepted COMMITTED SAVE notices pass registered-source ownership checks
+and initiate the Application's own Library-only LOAD. One bounded latest notice
+can await an existing LOAD; it is not a second outcome history. Foreign, duplicate
+and obsolete notices do not authorize IO or alter newer Controller state.
+Current stale/UNKNOWN Save failures block naming without replaying writes.
+Manager drafts never supply Selector definitions or activation values.
+
+Review keeps working text and Undo, closes the naming gate and invalidates old
+Preview/preflight. Explicit adoption offers adopt/discard, later and Cancel
+(default Cancel); returning from confirmation rechecks owner, intent, revision,
+generation, Session state and idle media. Later/Cancel leave the gate closed.
+Adoption uses the formal Host API and one Controller activation, not text setters.
+Its owned Manager registration advances before synchronous change notification,
+so a subsequent Save is reviewed against the new current source.
+`manager_notice_current()` is a readonly provenance guard for failure presentation,
+not persistence, admission or activation authority.
+
+Window exit collects all retained owners, respects actual Dialog dirty/pending
+policy, and separately warns about unresolved outcomes even after Dialog close.
+Fresh close checkpoints and all-owner reservations precede sealing. A veto leaves
+owners usable; pending work receives cancellation, never proof of non-commit.
+Admission cancellation before Session pending is intent-scoped through
+`cancel_close_admission()`. Accepted exit prevents new Window/Host admissions;
+workers are not terminated or synchronously waited on.
+
+An already-running Manager close confirmation vetoes Window Close before another
+`reject()` or Host sealing. Dialog's readonly `close_in_progress` guard spans
+the entire close flow, including dirty/UNKNOWN prompts; nested Dialog requests
+do not clear the outer guard. Guard and attempt counter are part of Dialog close
+checkpoints, so a completed/cancelled intervening attempt invalidates old checks.
+This is not permanent Host closing. After the original confirmation finishes,
+Window exit starts again from fresh observations and unresolved consent.
+
+General blocked-source recovery, shared Alias/Cleanup editing, initialization,
+legacy import, mode and path switching are not added. Restart may be needed to
+re-establish a source after blocked Manager outcomes. No settings/schema, Core,
+media execution or package version changes are part of this integration.

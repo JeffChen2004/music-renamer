@@ -27,6 +27,10 @@ def shared_window(qtbot, tmp_path):
     window.start_naming_startup(binding_path=binding.token.path, runner=runner)
     runner.finish(binding)
     runner.finish(library)
+    # Selection assertions remain unchanged; unresolved-exit consent is tested
+    # independently by the Manager integration suite. pytest-qt closes widgets
+    # before generator fixture teardown, so provide cleanup consent now.
+    window._confirm_unresolved_exit = lambda: True
     yield window, runner, library
     assert window.naming_host.session.state.pending is None
     window.close()

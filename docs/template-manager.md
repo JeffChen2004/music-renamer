@@ -1,7 +1,8 @@
 # Template Manager Dialog — Phase 3 / Slice 3A
 
-獨立 GUI 元件為 `music_renamer_gui.template_manager`。**尚未接入正式 Main
-Window、Startup、Template Selector 或 Controller activation**。沒有 mode switching、
+GUI 元件為 `music_renamer_gui.template_manager`，已接入正式 Main Window；
+Shared Mode 的 Manager Save 經 Application 自行 Review 後，由使用者明確 Adoption。
+沒有 mode switching、
 legacy import、Binding selection Save、Library Initialize 或 Shared Alias/Cleanup editor。
 不改 settings v3、package version、Scan revision、Preview、Rename 或 Undo。
 
@@ -72,10 +73,19 @@ Cancel、Escape、X 共用 `done()` guard。Pending 時只請求取消，拒絕�
 Dialog/host/event loop 到 terminal result；不 waitForDone、不 terminate、不假裝已取消。
 Publication 後的 committed result 仍如實保留。使用者在 terminal 後再次確認關閉。
 
+`close_in_progress` 是 Dialog-local readonly observation，不是 Host closing。
+`done()` 在任何可能進入 nested event loop 的確認前同步建立 guard；整段關閉流程
+以 `try/finally` 在成功、取消與例外時解除。重入的 `reject()`／`done()` 不再進入
+確認、不 discard，也不解除外層 guard。Main Window 在 guard 存在時 veto Close，
+不再次呼叫 Dialog `reject()`、不 seal 任何 Host。關閉 checkpoint 包含 guard 與
+monotonic attempt counter；即使確認取消後 guard 回到 false，舊 checkpoint 亦失效。
+Coordinator 將 active close flow 視為 veto，保留 reservation/final validation 契約。
+Outer confirmation 完成後，下一次 Window Close 重新取得 fresh checkpoints。
+
 Unknown 關閉需明確警告確認，host 繼續保留 reconciliation。Discard 提示明確說明
 只丟棄未保存的表單/草稿，不撤銷已提交文件。Adapter 在 idle 時只 weak-reference
 host，避免 Qt owner 的循環引用；pending callback 則強持有 host 到結果交付。
-Dialog 關閉不使 outcome 消失。未來正式 application host 必須整合 Main Window
+Dialog 關閉不使 outcome 消失。正式 Main Window 保留 Host、整合 multi-owner
 close guard 並保持 event loop；不能用直接 delete/force detach 繞過此 policy。
 
 Dialog 的 delivery action 使用 QObject-bound slot，不使用捕捉 Dialog 的 lambda；
@@ -92,7 +102,8 @@ reconciliation、dirty prompts、selection protection、callback ownership 與 d
 recovery。原生 integration 以 repository 外隔離 Windows NTFS 目錄執行正式 Store
 Load/Save/hash verification，無真實 APPDATA、Binding 或 audio writes，不修改 ACL。
 
-這些是 standalone integration，不是正式 Template Manager/Main Window activation。
+另有正式 Main Window integration tests，涵蓋獨立 App Review、明確 Adoption、
+Close Coordination 與隔離路徑的 native Store round-trip。
 Store 的 NTFS/CAS/atomic-publication 與 failure guarantees 仍以
 [naming-library-store.md](naming-library-store.md) 為準；Session contract 見
 [naming-session.md](naming-session.md)，Library CRUD 見 [naming-library.md](naming-library.md)。
@@ -137,7 +148,12 @@ checkpoint 失效、拒絕 close，但不丟棄 COMMITTED/UNKNOWN 或 reconcilia
 consent，不會清除 reconciliation。Close checkpoint 只 weak-reference QObject owners/
 Dialog，不新增 lifetime cycle；pending callback 仍持有 Host 到正式 terminal delivery。
 
-本階段沒有正式 Main Window Manager entry、prompts、adoption UI 或 exit enforcement。
-未來 Window 必須列出所有 owner，納入實際 Dialog，先完成 dirty/UNKNOWN consent，再
-取得 fresh checks 一次核對封閉；不能直接把 Manager Session 加入原 close-owner list。
-詳細 Application seam 與尚未完成的 UI policy 見 [naming-application.md](naming-application.md)。
+正式 Main Window 已提供 Manager entry、adoption UI 與 exit enforcement。
+Window 列出所有 owner，納入實際 Dialog，完成 dirty/UNKNOWN consent 後，再
+取得 fresh checks 一次核對封閉；不是把 Manager Session 加入原 close-owner list。
+Dialog 使用 WindowModal `open()`，關閉後釋放 Dialog，但保留 Manager/Runner 及
+terminal/reconciliation。Selector 與 Manager 互斥，persisted selected ID 由 confirmed
+Binding 保護，失效 context 使用 `None` 禁止刪除。Library Save 不保存 Binding，
+不直接更新 Controller；App 自行 Load 後仍須明確 Adoption。Alias/Cleanup editor、
+Initialize、Legacy Import、Mode/Path Switching 均未加入。
+詳細 Application seam 與 UI policy 見 [naming-application.md](naming-application.md)。

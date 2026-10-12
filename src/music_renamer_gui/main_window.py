@@ -30,7 +30,10 @@ from music_renamer_core.naming_library_store import LoadedNamingLibrary
 from .alias_editor import ArtistAliasDialog
 from .controller import ApplicationController, BusyTask, NamingReadiness, PreflightDisposition
 from .naming_application import NamingApplicationHost, SelectionPhase
-from .naming_binding import default_naming_binding_path
+from .naming_binding import LoadedNamingBinding, NamingMode, default_naming_binding_path
+from .naming_close import commit_naming_close
+from .naming_session import Operation, Outcome
+from .template_manager import TemplateManagerDialog, TemplateManagerHost
 from .dialogs import DialogService, QtDialogService
 from .extraction_editor import ExtractionSettingsDialog
 from .format_editor import FilenameFormatEditor
@@ -67,6 +70,7 @@ class MainWindow(QMainWindow):
         alias_settings: ArtistAliasSettingsWriter | None = None,
         title_cleanup_settings: TitleCleanupSettingsWriter | None = None,
         extraction_settings: ExtractionSettingsWriter | None = None,
+        manager_runner=None,
     ) -> None:
         super().__init__()
         self.controller = controller
@@ -79,6 +83,15 @@ class MainWindow(QMainWindow):
         self.title_cleanup_settings = title_cleanup_settings
         self.extraction_settings = extraction_settings
         self.naming_host = None
+        self.manager_host = None
+        self.manager_dialog = None
+        self._manager_runner = manager_runner
+        self._manager_binding = None
+        self._manager_notice = None
+        self._last_manager_operation = None
+        self._review_dispatching = False
+        self._close_in_progress = False
+        self._exit_accepted = False
         # Future Manager owners participate in the same nonblocking close policy.
         self.naming_close_owners = []
         self.setWindowTitle("Music Renamer 音樂檔名整理工具")
@@ -93,6 +106,8 @@ class MainWindow(QMainWindow):
         self.template_selector = QComboBox()
         self.template_selector.setObjectName("shared_template_selector")
         self.template_selector.setPlaceholderText("共享範本尚未啟用")
+        self.manager_button = QPushButton("管理範本…")
+        self.adopt_button = QPushButton("採用已核對的 Library…")
         self.template_selection_status = QLabel()
         self.template_selection_status.setWordWrap(True)
         self.template_edit = self.format_editor.template_edit
@@ -130,6 +145,8 @@ class MainWindow(QMainWindow):
         selector_layout = QHBoxLayout()
         selector_layout.addWidget(QLabel("共享範本："))
         selector_layout.addWidget(self.template_selector, stretch=1)
+        selector_layout.addWidget(self.manager_button)
+        selector_layout.addWidget(self.adopt_button)
         root_layout.addLayout(selector_layout)
         root_layout.addWidget(self.template_selection_status)
 
@@ -160,6 +177,8 @@ class MainWindow(QMainWindow):
         self.browse_button.clicked.connect(self._browse_folder)
         self.template_edit.textChanged.connect(self._template_changed)
         self.template_selector.activated.connect(self._template_selection_requested)
+        self.manager_button.clicked.connect(self._manager_requested)
+        self.adopt_button.clicked.connect(self._adoption_requested)
         self.scan_button.clicked.connect(self._preview_requested)
         self.alias_button.clicked.connect(self._artist_aliases_requested)
         self.title_cleanup_button.clicked.connect(self._title_cleanup_requested)
@@ -169,6 +188,8 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def start_naming_startup(self, *, binding_path=None, runner=None) -> None:
+        if self._exit_accepted or self._close_in_progress:
+            raise RuntimeError("Window owner unavailable")
         if self.naming_host is not None:
             raise RuntimeError("Naming startup already started")
         self.controller.set_naming_readiness(NamingReadiness.PENDING)
@@ -248,8 +269,17 @@ class MainWindow(QMainWindow):
             if self.controller.naming_error else "本機命名設定已就緒"
         )
         self._render_template_selector()
+        self.manager_button.setEnabled(self._manager_available())
+        self.adopt_button.setEnabled(self._adoption_available())
+        self._check_manager_context()
+        self._drain_manager_review()
 
     def _template_selection_available(self) -> bool:
+        if (self._close_in_progress or self._exit_accepted or self.manager_dialog is not None
+                or self._manager_notice is not None or (self.manager_host is not None
+                    and (self.manager_host.session.state.pending is not None
+                         or self.manager_host.session.state.reconciliations))):
+            return False
         host, active = self.naming_host, self.controller.naming_configuration
         if (not isValid(self) or host is None or not host.selection_owner_available or active is None
                 or self.controller.naming_readiness is not NamingReadiness.SHARED_READY
@@ -308,6 +338,138 @@ class MainWindow(QMainWindow):
         if view.unresolved:
             lines.append("有未解決的 stale／UNKNOWN 結果；需明確核對，不會重送寫入。")
         self.template_selection_status.setText("\n".join(lines))
+
+    def _manager_available(self):
+        return self.manager_dialog is None and self._template_selection_available()
+
+    def _manager_requested(self):
+        if not self._manager_available():
+            return
+        app = self.naming_host
+        binding = app.session.state.binding
+        if not isinstance(binding, LoadedNamingBinding) or binding.binding.mode is not NamingMode.SHARED:
+            return
+        try:
+            if self.manager_host is None:
+                self.manager_host = TemplateManagerHost(
+                    library_path=app.session.state.library.token.path,
+                    binding_path=app.session.binding_path,
+                    protected_template_ids=(binding.binding.selected_template_id,),
+                    runner=self._manager_runner)
+                self.manager_host.terminal.connect(self._manager_terminal)
+                self.manager_host.changed.connect(self.render_state)
+            if self.manager_host.session.state.library_path != app.session.state.library.token.path:
+                raise RuntimeError("Manager resource changed; restart required")
+            self._manager_binding = binding
+            self.manager_host.protected_template_ids = (binding.binding.selected_template_id,)
+            app.register_template_manager(self.manager_host)
+            dialog = TemplateManagerDialog(self.manager_host, self)
+            self.manager_dialog = dialog
+            dialog.setWindowModality(Qt.WindowModality.WindowModal)
+            dialog.finished.connect(self._manager_finished)
+            dialog.open()
+            self.manager_host.reload()
+        except (ValueError, RuntimeError) as error:
+            QMessageBox.warning(self, "無法開啟管理範本", str(error))
+        self.render_state()
+
+    def _manager_finished(self, result):
+        dialog = self.manager_dialog
+        self.manager_dialog = None
+        if dialog is not None and isValid(dialog):
+            dialog.deleteLater()
+        self.render_state()
+
+    def _check_manager_context(self):
+        manager, app = self.manager_host, self.naming_host
+        if manager is None or app is None:
+            return
+        binding = app.session.state.binding
+        valid = (isinstance(binding, LoadedNamingBinding) and binding == self._manager_binding
+                 and app.selection_owner_available
+                 and Path(binding.binding.library_path) == manager.session.state.library_path
+                 and not app.session.state.reconciliations)
+        protection = (binding.binding.selected_template_id,) if valid else None
+        if manager.protected_template_ids != protection:
+            manager.protected_template_ids = protection
+            if self.manager_dialog is not None and isValid(self.manager_dialog):
+                self.manager_dialog.refresh()
+
+    def _manager_terminal(self, notice):
+        manager = self.manager_host
+        if (self._exit_accepted or manager is None or not manager.owns_terminal_notice(notice)
+                or notice.operation is not Operation.SAVE or self.naming_host is None
+                or not self.naming_host.manager_notice_current(notice)):
+            return
+        if notice.outcome is not Outcome.COMMITTED:
+            if notice.outcome is Outcome.UNKNOWN or (notice.result.failure and
+                    notice.result.failure.code == "stale_save"):
+                self.naming_host.block("manager_" + notice.result.failure.code)
+            return
+        if notice.operation_id == self._last_manager_operation:
+            return
+        self._manager_notice = notice  # one bounded UI intent, not another outcome history
+        self._drain_manager_review()
+
+    def _drain_manager_review(self):
+        app = self.naming_host
+        if (self._review_dispatching or self._close_in_progress or self._exit_accepted
+                or self._manager_notice is None or app is None or app.session.state.pending is not None):
+            return
+        notice = self._manager_notice
+        self._manager_notice = None
+        self._last_manager_operation = notice.operation_id
+        self._review_dispatching = True
+        try:
+            app.review_committed_library_change(notice)
+        except (ValueError, RuntimeError) as error:
+            # A rejected/obsolete notice does not own newer Controller state.
+            self.statusBar().showMessage("Library 核對未開始：" + getattr(error, "code", str(error)))
+        finally:
+            self._review_dispatching = False
+
+    def _adoption_available(self):
+        app, manager = self.naming_host, self.manager_host
+        return (not self._close_in_progress and not self._exit_accepted and app is not None
+                and app.selection_owner_available and app.session.state.pending is None
+                and app.reviewed_library is not None and self._manager_notice is None
+                and self.controller.busy_task is BusyTask.NONE
+                and (manager is None or (manager.session.state.pending is None
+                                        and not manager.session.state.reconciliations)))
+
+    def _confirm_adoption(self, dirty):
+        box = QMessageBox(self)
+        box.setWindowTitle("採用已核對的共享 Library")
+        box.setText("Library 已保存並核對；是否採用新版命名設定？")
+        adopt = box.addButton("放棄工作格式並採用新版" if dirty else "採用新版", QMessageBox.ButtonRole.AcceptRole)
+        later = box.addButton("暫不採用，保留工作格式", QMessageBox.ButtonRole.ActionRole)
+        cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        return "adopt" if box.clickedButton() is adopt else "later" if box.clickedButton() is later else "cancel"
+
+    def _adoption_requested(self):
+        if not self._adoption_available():
+            return
+        app, controller = self.naming_host, self.controller
+        observation = app.reviewed_library
+        intent = app.selection_observation.intent_id
+        checkpoint = (controller.input_revision, controller.naming_generation, controller.naming_configuration,
+                      app.session.state, self.manager_host)
+        dirty = controller.template_text != controller.naming_configuration.validated_values()[0]
+        if self._confirm_adoption(dirty) != "adopt":
+            return
+        if (not isValid(self) or self.naming_host is not app or self.controller is not controller
+                or not self._adoption_available() or app.reviewed_library is not observation
+                or app.selection_observation.intent_id != intent
+                or checkpoint != (controller.input_revision, controller.naming_generation,
+                    controller.naming_configuration, app.session.state, self.manager_host)):
+            return
+        try:
+            app.adopt_selection_sources(intent, discard_working_text=dirty)
+        except (ValueError, RuntimeError) as error:
+            QMessageBox.warning(self, "無法採用", getattr(error, "code", str(error)))
+        self.render_state()
 
     def _confirm_discard_working_text(self) -> bool:
         box = QMessageBox(self)
@@ -586,18 +748,59 @@ class MainWindow(QMainWindow):
         self._start_scan(preserve_message=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        # Ask every naming owner; one pending operation keeps the event loop alive.
-        permitted = all([owner.request_close() for owner in self.naming_close_owners])
-        if not permitted:
+        if self._close_in_progress:
             event.ignore()
-            self.render_state()
             return
-        if self.controller.busy_task is not BusyTask.NONE:
-            event.ignore()
-            self.dialog_service.show_operation_in_progress(
-                self,
-                self.controller.busy_task,
-            )
-            return
-        super().closeEvent(event)
-    QDialog,
+        self._close_in_progress = True
+        try:
+            if self.manager_dialog is not None and self.manager_dialog.close_in_progress:
+                event.ignore()
+                return
+            owners = list(self.naming_close_owners)
+            if self.manager_host is not None:
+                owners.append(self.manager_host)
+            checks = self._close_checks(owners)
+            if any(check.pending or check.admitting or check.media_busy for check in checks) or self.controller.busy_task is not BusyTask.NONE:
+                if checks:
+                    commit_naming_close(*checks)
+                event.ignore()
+                if self.controller.busy_task is not BusyTask.NONE:
+                    self.dialog_service.show_operation_in_progress(self, self.controller.busy_task)
+                return
+            dialog = self.manager_dialog
+            if dialog is not None:
+                dialog.reject()  # existing dirty/UNKNOWN consent, not direct Session bypass
+                if self.manager_dialog is not None:
+                    event.ignore()
+                    return
+            requirements = tuple((owner, owner.session.state.reconciliations) for owner in owners)
+            unresolved = any(records for _, records in requirements)
+            if unresolved and not self._confirm_unresolved_exit():
+                event.ignore()
+                return
+            if (requirements != tuple((owner, owner.session.state.reconciliations) for owner in owners)
+                    or self.controller.busy_task is not BusyTask.NONE
+                    or owners != list(self.naming_close_owners) + ([self.manager_host] if self.manager_host else [])):
+                event.ignore()
+                return
+            checks = self._close_checks(owners)
+            if checks and not commit_naming_close(*checks, allow_unresolved=unresolved):
+                event.ignore()
+                return
+            self._exit_accepted = True
+            super().closeEvent(event)
+        finally:
+            self._close_in_progress = False
+            if not self._exit_accepted and isValid(self):
+                self.render_state()
+
+    def _close_checks(self, owners):
+        return tuple(owner.close_preflight(dialog=self.manager_dialog)
+            if owner is self.manager_host and self.manager_dialog is not None else owner.close_preflight()
+            for owner in owners)
+
+    def _confirm_unresolved_exit(self):
+        return QMessageBox.warning(self, "未解決的設定提交結果",
+            "提交可能已發生；退出會遺失 in-memory reconciliation。仍要退出？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes

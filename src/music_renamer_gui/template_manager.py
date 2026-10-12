@@ -172,7 +172,7 @@ class TemplateManagerHost(QObject):
         return NamingClosePreflight(ref(self), (state, self._closing),
             pending=state.pending is not None, draft_dirty=self.dirty,
             unresolved=bool(state.reconciliations),
-            form_dirty=dialog.form_dirty if dialog is not None else False,
+            form_dirty=(dialog.form_dirty or dialog.close_in_progress) if dialog is not None else False,
             dialog=ref(dialog) if dialog is not None else None,
             form_checkpoint=dialog._close_form_checkpoint() if dialog is not None else None)
 
@@ -334,6 +334,8 @@ class TemplateManagerDialog(QDialog):
         self._adding = False
         self._refreshing = False
         self._close_accepted = False
+        self._close_in_progress = False
+        self._close_generation = 0
         self.setWindowTitle("管理檔名範本")
         self.resize(760, 480)
         self.list = QListWidget()
@@ -383,7 +385,13 @@ class TemplateManagerDialog(QDialog):
 
     def _close_form_checkpoint(self):
         return (self.name_edit.text(), self.template_edit.text(), self._form_base,
-                self._selected_id, self._adding, self._close_accepted)
+                self._selected_id, self._adding, self._close_accepted,
+                self._close_in_progress, self._close_generation)
+
+    @property
+    def close_in_progress(self):
+        """Readonly observation; closing confirmation is not Host sealing."""
+        return self._close_in_progress
 
     def close_preflight(self):
         """No prompts/discard; future Window coordination must include this view."""
@@ -629,27 +637,34 @@ class TemplateManagerDialog(QDialog):
 
     def done(self, result):
         # All ordinary accept/reject/Escape/X routes share this nonblocking guard.
-        self._close_accepted = False
-        if self.host._close_reservation is not None:
-            self.status_label.setText("正在協調關閉；請待核對完成後再關閉此視窗。")
+        if self._close_in_progress:
             return
-        if not self.host.session.request_close():
-            self.status_label.setText("已請求取消；仍須等待背景操作的最終結果後才能關閉。")
-            return
-        if self.host.session.state.reconciliations and not self._confirm("unknown"):
-            return
-        if (self.form_dirty or self.host.dirty) and not self._confirm("discard"):
-            return
-        self.host.discard_local_changes()
-        self._selected_id = None
-        self._selection_missing = False
-        self._adding = False
-        self._form_base = ("", "")
-        self.name_edit.clear()
-        self.template_edit.clear()
-        self.refresh()
-        super().done(result)
-        self._close_accepted = True
+        self._close_in_progress = True
+        self._close_generation += 1
+        try:
+            self._close_accepted = False
+            if self.host._close_reservation is not None:
+                self.status_label.setText("正在協調關閉；請待核對完成後再關閉此視窗。")
+                return
+            if not self.host.session.request_close():
+                self.status_label.setText("已請求取消；仍須等待背景操作的最終結果後才能關閉。")
+                return
+            if self.host.session.state.reconciliations and not self._confirm("unknown"):
+                return
+            if (self.form_dirty or self.host.dirty) and not self._confirm("discard"):
+                return
+            self.host.discard_local_changes()
+            self._selected_id = None
+            self._selection_missing = False
+            self._adding = False
+            self._form_base = ("", "")
+            self.name_edit.clear()
+            self.template_edit.clear()
+            self.refresh()
+            super().done(result)
+            self._close_accepted = True
+        finally:
+            self._close_in_progress = False
 
     def closeEvent(self, event):
         self.reject()

@@ -64,6 +64,8 @@ def commit_naming_close(*checks: NamingClosePreflight, allow_unresolved=False) -
             for owner, check in zip(owners, checks):
                 if check.pending:
                     owner.session.cancel()
+                elif check.admitting:
+                    owner.cancel_close_admission()
             return False
         # No callbacks or event-loop processing between this pass and sealing.
         for owner in owners:
