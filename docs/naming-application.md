@@ -228,6 +228,89 @@ Shared Alias/Cleanup editing is Slice 4. Legacy import, initialization, mode and
 Library path switching are Slice 5. Existing Core, Stores, Binding schema, local
 settings v3 and media mutation semantics are unchanged.
 
+## Template Manager integration foundation — 3B-3B2a
+
+This is a public Host seam, **not a Main Window Manager entry**. The Window,
+startup, Controller, Format Editor and existing Selector have not changed.
+
+`register_template_manager(manager)` links one caller-owned, idle Manager to
+the current Shared-ready committed Binding/resource and naming generation. It
+performs no IO or signal connection. Keep the Manager alive independently;
+the registration holds only a weak reference. Existing outcomes at registration
+are excluded: registration cannot retroactively authorize an old Save. The link
+is replaced explicitly, not inferred from a path or display name. Working-text
+edits are allowed; changes of naming source/generation invalidate the link.
+
+`review_committed_library_change(notice)` requires that registered Manager's
+current Session-accepted Library SAVE result, original result object identity,
+owner ID, operation ID and exact resource path. Foreign, fabricated, duplicate,
+obsolete, read-only, NOT_COMMITTED/stale and UNKNOWN notices cannot claim a
+confirmed change. Registration is in-process ownership validation, not a security
+boundary against arbitrary Python code that can modify objects. Only operation
+IDs are remembered for deduplication; Session history remains the outcome record.
+
+On acceptance the Host closes the naming Gate and invalidates Preview/preflight,
+preserving working text, input revision, Undo and in-flight media outcomes. It
+creates a review-only intent with captured Controller generation/revision and
+uses **its own** Session/Runner for a Library-only background LOAD. No Binding
+Save, selection change, Manager draft activation, draft rebase or automatic
+adoption occurs. Read-only review may complete while media is busy; adoption
+still requires idle media. Missing/corrupt/unavailable Library or missing selected
+ID remains BLOCKED. Owned obsolete results are recorded without modifying newer
+Controller state or dispatching successor IO. The existing admission guard also
+protects this LOAD from synchronous `changed`/Close reentrancy.
+
+`reviewed_library` exposes only the current Application-confirmed LOAD at
+`REVIEW_READY`; even identical naming values leave the Gate closed. Explicit
+`adopt_selection_sources(intent_id)` remains clean-working-text-only; this slice
+adds no consent UI or working-template override. New Manager pending writes,
+unresolved outcomes or later confirmed Saves prevent adopting an older Manager
+review. A subsequent current committed notice can start another explicit review
+while the same owned review Gate is closed. Only this Host's deliberate Gate
+transition advances its registration checkpoint; late callbacks never recapture
+an externally changed generation. An expired bounded Manager history requires
+fresh source review rather than trusting an unverifiable notice.
+
+### Multi-owner close foundation (not Window enforcement)
+
+`close_preflight()` does not perform Store IO or permanently close an owner; its
+external ownership predicate may synchronously reenter. Local checkpoint fields
+are collected after that predicate returns. Use
+`TemplateManagerDialog.close_preflight()` for an open Dialog, not its Session as
+a generic owner, so unsaved form state participates. A closed Dialog's retained
+Host still exposes draft/pending/unresolved state independently.
+
+`naming_close.commit_naming_close(*checks, allow_unresolved=False)` first reserves
+all participating admissions with one temporary identity. Acquisition uses plain
+fields on the supported Application/Manager Hosts, with no external callbacks,
+signals or event processing between owners. Arbitrary owner implementations must
+not be substituted for these internal adapters. Only then does it evaluate
+potentially reentrant ownership validation. Save/Reload/Selection/review/startup
+admission is rejected while reserved; nested close cannot steal the reservation
+or permanently close an owner. Reservation is not a Session operation or seal.
+
+A final callback-free pass checks every local Host/Session/Controller/Dialog
+checkpoint again, catching changes to an earlier owner during a later predicate.
+No external callbacks or event processing occur from that final pass through
+sealing. Dirty form/draft,
+pending/admitting work, media busy or unapproved unresolved outcomes veto. Pending
+owners receive cancellation without converting their real terminal outcomes.
+A veto or validation exception releases every owned reservation in `finally`
+without permanently closing other owners. On approval all owners are sealed; no
+new Host Save/selection/review admission is permitted. Forged flags, stale form
+or owner state and missing/deleted owners are rejected. Explicit unresolved exit
+consent preserves records; it is not reconciliation or proof of non-commit.
+Real terminal delivery remains permitted during reservation; if it changes a
+checkpoint, close is rejected, but COMMITTED/UNKNOWN and reconciliation remain
+recorded. The coordinator does not pump a Qt loop, wait for workers or retry IO.
+
+The caller must include **all** owners and the actual open Dialog, obtain consent,
+then collect fresh checkpoints. Dirty discard/prompts, Dialog visibility and
+Main Window exit enforcement are **deferred to 3B-3B2b**. Current Main Window still
+uses its existing application-only close guard; it does not yet protect a Manager
+through these new APIs. Never invoke standalone sticky `request_close()` on one
+owner before learning whether another owner vetoes.
+
 Related: [naming-activation.md](naming-activation.md),
 [naming-session.md](naming-session.md), [naming-binding.md](naming-binding.md),
 [template-manager.md](template-manager.md).

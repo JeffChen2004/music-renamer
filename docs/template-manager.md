@@ -96,3 +96,48 @@ Load/Save/hash verification，無真實 APPDATA、Binding 或 audio writes，不
 Store 的 NTFS/CAS/atomic-publication 與 failure guarantees 仍以
 [naming-library-store.md](naming-library-store.md) 為準；Session contract 見
 [naming-session.md](naming-session.md)，Library CRUD 見 [naming-library.md](naming-library.md)。
+
+## Integration foundation — 3B-3B2a
+
+`ManagerTerminalNotice` 是 frozen、typed 的 Session outcome projection，包含
+readonly owner ID、原 StoreResult 與 operation ID/path/kind/outcome projections。
+`confirmed_committed` 只表示原 outcome 為 COMMITTED，不代表 Controller activation。
+`terminal` signal 在 Session acceptance 與 Host observation 完成後才發出；duplicate/
+foreign delivery 不發出新通知。`terminal_notices` 直接投影 Session 的最近 32 筆
+outcomes，不增加第二套結果資料庫；unresolved reconciliation 仍由 Session 保留。
+同步 submission rejection 亦提供原 NOT_COMMITTED 通知，不偽裝保存成功。
+
+Constructor 本身不是來源證明。`owns_terminal_notice()` 核對 owner、原結果 object
+identity、Session history、generation/resource path。外部 caller 必須先以 Application
+Host 的 `register_template_manager()` 登記目前來源，再處理新的 confirmed SAVE。
+Notification receiver 不直接使用可能是 draft 的 `host.library` activation；Application
+自行背景 LOAD 並保留 dirty working text，review 後仍需明確 adoption。
+UNKNOWN/stale 不會變成 COMMITTED；reconciliation 仍只讀取，不重送原 Save。
+
+Host 的 `close_preflight(dialog=...)` 與 Dialog 的 `close_preflight()` 是無副作用的
+checkpoint。Open Dialog 必須參與，否則 Host 無法知道尚未套用的 form edits。
+Dialog 已關閉時，只核對 retained Host 仍可看到 pending/draft/unresolved state；
+ordinary Dialog close 不封閉 Host，因此仍可獨立保留或處理既有 terminal outcomes。
+
+`commit_naming_close()` 先為全部 participating Hosts 建立同一個短暫 reservation，
+才呼叫可能同步重入的 ownership validation。取得 reservation 只操作已支援 Host
+的普通欄位，不呼叫外部 predicate、不發 signal、不處理 event loop。Reservation
+與永久 closing/seal 分開；期間 Host CRUD/Save/Reload 等新 admission 被拒絕。
+Nested close 不會偷取或解除外層 reservation，也不會先永久關閉某個 owner。
+Dialog 的 ordinary close 在 reservation 期間亦拒絕，不開 prompt、不捨棄 form/draft；
+reservation 解除後恢復原有 dirty/UNKNOWN confirmation policy。
+
+最後再以 callback-free 的 local checkpoints 核對全部 owners，之後才 sealing；
+final validation 至 seal 間不執行外部 callback。任一 dirty/pending/UNKNOWN 等 veto 不會先把
+其他 owner 永久 closing。Pending 只提出 cancellation；late COMMITTED 保持原 outcome。
+Reservation 在正常、veto 與 exception 路徑均由 `finally` 解除，不能留下虛假的 busy。
+既有 terminal callback 仍可交付結果；validation 期間的 outcome/state 變更會使
+checkpoint 失效、拒絕 close，但不丟棄 COMMITTED/UNKNOWN 或 reconciliation。
+已封閉 Host 的 CRUD/Save/Reload 被拒絕。明確 `allow_unresolved=True` 是 exit warning
+consent，不會清除 reconciliation。Close checkpoint 只 weak-reference QObject owners/
+Dialog，不新增 lifetime cycle；pending callback 仍持有 Host 到正式 terminal delivery。
+
+本階段沒有正式 Main Window Manager entry、prompts、adoption UI 或 exit enforcement。
+未來 Window 必須列出所有 owner，納入實際 Dialog，先完成 dirty/UNKNOWN consent，再
+取得 fresh checks 一次核對封閉；不能直接把 Manager Session 加入原 close-owner list。
+詳細 Application seam 與尚未完成的 UI policy 見 [naming-application.md](naming-application.md)。

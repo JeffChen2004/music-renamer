@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
-from uuid import uuid4
+from dataclasses import dataclass
+from threading import get_ident
+from uuid import UUID, uuid4
 from weakref import ref
+from shiboken6 import isValid
 
 from PySide6.QtCore import QObject, QSignalBlocker, Qt, Signal, Slot
 from PySide6.QtWidgets import (
@@ -17,8 +20,45 @@ from music_renamer_core.naming_library import (
 )
 from music_renamer_core.naming_library_store import LoadedNamingLibrary, MissingNamingLibrary
 from .naming_binding import NamingBinding, NamingMode
-from .naming_session import NamingSession, NamingSessionError, Operation, Outcome, Resource, Unavailable
+from .naming_session import NamingSession, NamingSessionError, Operation, Outcome, Resource, StoreResult, Unavailable
 from .naming_store_runner import ThreadPoolStoreRunner
+from .naming_close import NamingClosePreflight
+
+
+@dataclass(frozen=True, slots=True)
+class ManagerTerminalNotice:
+    """Projection of one accepted Session outcome, never the Manager draft.
+
+    A constructor is not proof of origin: callers must verify with the registered
+    host's owns_terminal_notice(). Session history remains the record of truth.
+    """
+
+    owner_id: UUID
+    result: StoreResult
+
+    def __post_init__(self):
+        if not isinstance(self.owner_id, UUID) or not isinstance(self.result, StoreResult):
+            raise TypeError("Expected immutable Manager outcome identity")
+
+    @property
+    def operation_id(self):
+        return self.result.request.operation_id
+
+    @property
+    def path(self):
+        return self.result.request.path
+
+    @property
+    def operation(self):
+        return self.result.request.operation
+
+    @property
+    def outcome(self):
+        return self.result.outcome
+
+    @property
+    def confirmed_committed(self):
+        return self.outcome is Outcome.COMMITTED
 
 
 class _ObservedRunner:
@@ -46,10 +86,15 @@ class TemplateManagerHost(QObject):
     """
 
     changed = Signal()
+    terminal = Signal(object)
 
     def __init__(self, *, library_path: str | Path, binding_path: str | Path,
                  protected_template_ids: tuple[str, ...] | None = None, runner=None):
         super().__init__()
+        self._owner_thread = get_ident()
+        self._owner_id = uuid4()
+        self._closing = False
+        self._close_reservation = None
         if protected_template_ids is not None:
             if not isinstance(protected_template_ids, tuple):
                 raise TypeError("Expected immutable selection protection context")
@@ -82,7 +127,66 @@ class TemplateManagerHost(QObject):
             self.last_result_current = current
             self.delivery_failure = None
             self.undelivered_result = None
+            # Session owns the result before any synchronous observer runs.
+            self.terminal.emit(ManagerTerminalNotice(self.owner_id, result))
             self.changed.emit()
+
+    @property
+    def owner_id(self):
+        return self._owner_id
+
+    @property
+    def terminal_owner_available(self):
+        """Read-only registration availability, not a Store admission grant."""
+        return (isValid(self) and get_ident() == self._owner_thread
+                and self._close_reservation is None
+                and not self._closing and self.session.state.pending is None)
+
+    @property
+    def terminal_notices(self):
+        """Bounded Session history projection; unresolved outcomes outlive it."""
+        return tuple(ManagerTerminalNotice(self.owner_id, result)
+                     for result in self.session.state.outcomes)
+
+    def owns_terminal_notice(self, notice):
+        state = self.session.state
+        return (isValid(self) and get_ident() == self._owner_thread
+                and isinstance(notice, ManagerTerminalNotice) and notice.owner_id == self.owner_id
+                and any(result is notice.result for result in state.outcomes)
+                and notice.result.request.resource is Resource.LIBRARY
+                and notice.path == state.library_path
+                and notice.result.request.binding_generation == state.binding_generation
+                and notice.result.request.draft_generation == state.draft_generation)
+
+    def close_preflight(self, *, dialog=None):
+        """Pure check, including a live Dialog's unsaved form when supplied.
+
+        A caller must pass the open Dialog; host-only checks cannot observe form
+        edits. Closed Dialogs need not be retained just to report UNKNOWN.
+        """
+        if get_ident() != self._owner_thread:
+            raise NamingSessionError("wrong_thread")
+        if dialog is not None and (not isValid(dialog) or dialog.host is not self):
+            raise NamingSessionError("foreign_dialog")
+        state = self.session.state
+        return NamingClosePreflight(ref(self), (state, self._closing),
+            pending=state.pending is not None, draft_dirty=self.dirty,
+            unresolved=bool(state.reconciliations),
+            form_dirty=dialog.form_dirty if dialog is not None else False,
+            dialog=ref(dialog) if dialog is not None else None,
+            form_checkpoint=dialog._close_form_checkpoint() if dialog is not None else None)
+
+    def _close_checkpoint_current(self, check):
+        dialog = check.dialog() if check.dialog is not None else None
+        return (check.owner() is self
+                and (check.dialog is None or dialog is not None and isValid(dialog) and dialog.host is self)
+                and check == self.close_preflight(dialog=dialog))
+
+    def _seal_naming_close(self):
+        self._closing = True
+
+    def _close_checkpoint_current_without_callbacks(self, check):
+        return self._close_checkpoint_current(check)
 
     def recover_delivery(self):
         """Explicit re-delivery only; never dispatch a second Store write."""
@@ -105,6 +209,10 @@ class TemplateManagerHost(QObject):
             or state.library_draft.library != state.library.library)
 
     def _idle(self):
+        if self._close_reservation is not None:
+            raise NamingSessionError("busy")
+        if self._closing:
+            raise NamingSessionError("owner_unavailable")
         if self.session.state.pending is not None:
             raise NamingSessionError("busy")
 
@@ -161,10 +269,13 @@ class TemplateManagerHost(QObject):
         # without a Runner callback. Present that owned terminal record too.
         state = self.session.state
         if state.pending is None and state.outcomes and state.outcomes[-1].request == request:
+            new_result = self.last_result is not state.outcomes[-1]
             self.last_result = state.outcomes[-1]
             self.last_result_current = (
                 request.binding_generation == state.binding_generation
                 and request.draft_generation == state.draft_generation)
+            if new_result:
+                self.terminal.emit(ManagerTerminalNotice(self.owner_id, self.last_result))
         self.changed.emit()
         return request
 
@@ -269,6 +380,14 @@ class TemplateManagerDialog(QDialog):
     @property
     def form_dirty(self):
         return (self.name_edit.text(), self.template_edit.text()) != self._form_base
+
+    def _close_form_checkpoint(self):
+        return (self.name_edit.text(), self.template_edit.text(), self._form_base,
+                self._selected_id, self._adding, self._close_accepted)
+
+    def close_preflight(self):
+        """No prompts/discard; future Window coordination must include this view."""
+        return self.host.close_preflight(dialog=self)
 
     def _confirm(self, reason):
         return self._question(reason) if self._ask is None else self._ask(reason)
@@ -511,6 +630,9 @@ class TemplateManagerDialog(QDialog):
     def done(self, result):
         # All ordinary accept/reject/Escape/X routes share this nonblocking guard.
         self._close_accepted = False
+        if self.host._close_reservation is not None:
+            self.status_label.setText("正在協調關閉；請待核對完成後再關閉此視窗。")
+            return
         if not self.host.session.request_close():
             self.status_label.setText("已請求取消；仍須等待背景操作的最終結果後才能關閉。")
             return

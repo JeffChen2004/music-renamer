@@ -22,6 +22,8 @@ from .naming_session import (
     StoreFailure, StoreRequest, StoreResult,
 )
 from .naming_store_runner import ThreadPoolStoreRunner
+from .naming_close import NamingClosePreflight
+from .template_manager import ManagerTerminalNotice, TemplateManagerHost
 
 
 class SelectionPhase(Enum):
@@ -45,6 +47,17 @@ class _SelectionIntent:
     review_only: bool = False
     committed_save: StoreResult | None = None
     failure: StoreFailure | None = None
+    manager_notice: ManagerTerminalNotice | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _ManagerSource:
+    owner_id: UUID
+    manager: object  # weak reference; the caller owns the Manager lifetime
+    generation: int
+    binding: LoadedNamingBinding
+    path: Path
+    previous_operations: frozenset[UUID]
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +104,9 @@ class NamingApplicationHost(QObject):
                  runner=None, owner_current=None):
         super().__init__()
         self._owner_thread = get_ident()
+        self.owner_id = uuid4()
+        self._manager_source = None
+        self._reviewed_operations = set()
         self.controller = controller
         self.runner = runner if runner is not None else ThreadPoolStoreRunner()
         self.session = NamingSession(_StartupRunner(self), binding_path=binding_path)
@@ -102,6 +118,7 @@ class NamingApplicationHost(QObject):
         self._admitting = False
         self._started = False
         self._closing = False
+        self._close_reservation = None
         self.last_result = None
         self.delivery_failure = None
         self._recovery_timer = QTimer(self)
@@ -109,6 +126,10 @@ class NamingApplicationHost(QObject):
         self._recovery_timer.timeout.connect(self.recover_delivery)
 
     def start(self):
+        if self._close_reservation is not None:
+            raise NamingSessionError("busy")
+        if self._closing:
+            raise NamingSessionError("owner_unavailable")
         if self._started:
             raise NamingSessionError("startup_already_started")
         self._started = True
@@ -216,7 +237,9 @@ class NamingApplicationHost(QObject):
     def selection_owner_available(self) -> bool:
         """Read-only owner admission hint, not a template/source validation grant."""
         return (isValid(self) and get_ident() == self._owner_thread
-                and not self._closing and not self._admitting and self._owner_current())
+                and self._close_reservation is None and not self._closing and not self._admitting
+                and self._owner_current() and self._close_reservation is None
+                and not self._closing and not self._admitting)
 
     @property
     def selection_observation(self) -> SelectionObservation:
@@ -234,9 +257,11 @@ class NamingApplicationHost(QObject):
     def _selection_idle(self):
         if get_ident() != self._owner_thread:
             raise NamingSessionError("wrong_thread")
-        if self._closing or not self._owner_current():
+        if self._close_reservation is not None:
+            raise NamingSessionError("busy")
+        if self._closing or not self._owner_current() or self._closing:
             raise NamingSessionError("owner_unavailable")
-        if self._admitting or self.session.state.pending is not None:
+        if self._close_reservation is not None or self._admitting or self.session.state.pending is not None:
             raise NamingSessionError("busy")
         if self.controller.busy_task is not BusyTask.NONE:
             raise NamingSessionError("media_busy")
@@ -246,6 +271,95 @@ class NamingApplicationHost(QObject):
         if self.controller.template_text != active.validated_values()[0]:
             raise NamingSessionError("dirty_working_text")
         return active
+
+    def register_template_manager(self, manager: TemplateManagerHost) -> None:
+        """Explicit current-source link, no IO, signal connection or activation.
+
+        Register an idle Manager before its next write. Source-generation changes
+        invalidate this link; ordinary working-text edits do not. Past outcomes
+        cannot be retroactively authorized by registering a different context.
+        """
+        state, active = self.session.state, self.controller.naming_configuration
+        if not self.selection_owner_available or state.pending is not None:
+            raise NamingSessionError("owner_unavailable")
+        if (active is None or self.controller.naming_readiness is not NamingReadiness.SHARED_READY
+                or state.binding != active.binding or state.library != active.library
+                or state.reconciliations):
+            raise NamingSessionError("shared_not_ready")
+        if (not isinstance(manager, TemplateManagerHost) or not isValid(manager)
+                or not manager.terminal_owner_available
+                or manager.session.state.library_path != active.library.token.path):
+            raise NamingSessionError("manager_source_mismatch")
+        self._manager_source = _ManagerSource(manager.owner_id, ref(manager),
+            self.controller.naming_generation, state.binding, active.library.token.path,
+            frozenset(x.operation_id for x in manager.terminal_notices))
+
+    def review_committed_library_change(self, notice: ManagerTerminalNotice) -> UUID:
+        """Library-only review of a registered accepted Save, dirty text allowed.
+
+        Never uses notice payload as activation data, writes Binding, or adopts.
+        This is not an UNKNOWN reconciliation/repair or mode-switching API.
+        """
+        source, state = self._manager_source, self.session.state
+        if not self.selection_owner_available or state.pending is not None:
+            raise NamingSessionError("owner_unavailable")
+        if source is None or not isinstance(notice, ManagerTerminalNotice):
+            raise NamingSessionError("manager_notice_untrusted")
+        manager = source.manager()
+        if (manager is None or not isValid(manager) or notice.owner_id != source.owner_id
+                or not manager.owns_terminal_notice(notice)
+                or notice.operation_id in source.previous_operations
+                or notice.operation_id in self._reviewed_operations):
+            raise NamingSessionError("manager_notice_untrusted")
+        active = self.controller.naming_configuration
+        continuing_review = (self._selection is not None and self._selection.review_only
+            and self._selection.manager_notice is not None and self._intent_current()
+            and self.controller.naming_readiness is NamingReadiness.PENDING)
+        if (active is None or (self.controller.naming_readiness is not NamingReadiness.SHARED_READY
+                              and not continuing_review)
+                or source.generation != self.controller.naming_generation
+                or state.binding != source.binding or active.binding != source.binding
+                or state.library_path != source.path or notice.path != source.path
+                or state.reconciliations):
+            raise NamingSessionError("manager_context_obsolete")
+        if notice.operation is not Operation.SAVE or not notice.confirmed_committed:
+            raise NamingSessionError("manager_commit_required")
+        self._reviewed_operations.add(notice.operation_id)
+        self._begin_selection(source.binding.binding.selected_template_id, source.path,
+                              SelectionPhase.RELOADING_LIBRARY, review_only=True)
+        # Advance only for the gate transition this method itself owns, never for
+        # an external/newer generation observed by a late callback.
+        self._manager_source = replace(source, generation=self.controller.naming_generation)
+        self._selection = replace(self._selection, manager_notice=notice)
+        self._dispatch_selection(self.session.load_library)
+        return self._selection.identity
+
+    @property
+    def reviewed_library(self) -> LoadedNamingLibrary | None:
+        """Only the current Application LOAD, never a Manager's Library draft."""
+        state, intent = self.session.state, self._selection
+        if (intent is not None and intent.phase is SelectionPhase.REVIEW_READY
+                and self._intent_current() and self.last_result is not None
+                and self._request_current(self.last_result.request, state)
+                and isinstance(state.library, LoadedNamingLibrary)
+                and self.last_result.observation is state.library
+                and self._manager_review_current(intent)):
+            return state.library
+        return None
+
+    def _manager_review_current(self, intent):
+        if intent.manager_notice is None:
+            return True
+        source = self._manager_source
+        manager = source.manager() if source is not None else None
+        if (manager is None or not isValid(manager)
+                or source.owner_id != intent.manager_notice.owner_id
+                or manager.session.state.pending is not None or manager.session.state.reconciliations):
+            return False
+        commits = tuple(notice for notice in manager.terminal_notices
+                        if notice.operation is Operation.SAVE and notice.confirmed_committed
+                        and notice.path == intent.library_path)
+        return bool(commits) and commits[-1].result is intent.manager_notice.result
 
     def request_template_selection(self, template_id: str) -> UUID:
         """Clean working text only; no UI consent or mode switching is implied."""
@@ -300,7 +414,11 @@ class NamingApplicationHost(QObject):
                     self._recovery_timer.stop()
                     self.changed.emit()
                 return
-            if self._closing or self.controller.busy_task is not BusyTask.NONE:
+            manager_review = intent.review_only and intent.manager_notice is not None
+            if self._close_reservation is not None:
+                self._selection_failure(StoreFailure("busy", "dispatch", self.session.binding_path))
+                return
+            if self._closing or (not manager_review and self.controller.busy_task is not BusyTask.NONE):
                 self._selection_failure(StoreFailure(
                     "selection_cancelled" if self._closing else "media_busy",
                     "dispatch", self.session.binding_path))
@@ -341,7 +459,8 @@ class NamingApplicationHost(QObject):
             self._selection_failure(result.failure or StoreFailure(
                 "selection_cancelled", request.operation.value, request.path))
             return
-        if self.controller.busy_task is not BusyTask.NONE:
+        manager_review = intent.review_only and intent.manager_notice is not None
+        if not manager_review and self.controller.busy_task is not BusyTask.NONE:
             self._selection_failure(StoreFailure("media_busy", "activate", request.path))
             return
         try:
@@ -410,6 +529,8 @@ class NamingApplicationHost(QObject):
                 or self.last_result.request.draft_generation != state.draft_generation):
             raise NamingSessionError("selection_review_required")
         snapshot = self._selection_snapshot()
+        if not self._manager_review_current(intent):
+            raise NamingSessionError("selection_review_required")
         for requirement in state.reconciliations:
             if requirement.observed != state.binding:
                 raise NamingSessionError("reload_required")
@@ -436,6 +557,8 @@ class NamingApplicationHost(QObject):
             self.changed.emit()
 
     def request_close(self):
+        if self._close_reservation is not None:
+            return False
         was_closing = self._closing
         self._closing = True
         permitted = self.session.request_close() and not self._admitting
@@ -445,6 +568,37 @@ class NamingApplicationHost(QObject):
         else:
             self._recovery_timer.stop()
         return permitted
+
+    def close_preflight(self):
+        """Read-only checkpoint; its ownership predicate may synchronously reenter."""
+        if get_ident() != self._owner_thread:
+            raise NamingSessionError("wrong_thread")
+        # Evaluate external ownership before collecting local fields, not in
+        # the middle of a snapshot that could then contain mixed-time state.
+        return self._close_preflight(bool(self._owner_current()))
+
+    def _close_preflight(self, current):
+        state = self.session.state
+        return NamingClosePreflight(ref(self), self._close_checkpoint(current),
+            pending=state.pending is not None, admitting=self._admitting,
+            unresolved=bool(state.reconciliations),
+            media_busy=self.controller.busy_task is not BusyTask.NONE)
+
+    def _close_checkpoint(self, current):
+        return (self.session.state, self._closing, self._admitting, self._selection,
+                self.controller.naming_generation, self.controller.input_revision,
+                self.controller.busy_task, current)
+
+    def _close_checkpoint_current(self, check):
+        return (check.owner() is self and self._owner_current()
+                and self._close_checkpoint_current_without_callbacks(check))
+
+    def _close_checkpoint_current_without_callbacks(self, check):
+        return check.owner() is self and check == self._close_preflight(True)
+
+    def _seal_naming_close(self):
+        self._closing = True
+        self._recovery_timer.stop()
 
     @property
     def status_text(self):
