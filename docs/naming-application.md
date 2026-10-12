@@ -1,4 +1,4 @@
-# Naming Application Startup — Phase 3 / Slice 3B-2
+# Naming Application Host — Startup / Explicit Selection
 
 The production entry point constructs the Controller at `PENDING` and calls
 `MainWindow.start_naming_startup()` before showing the window. Tests may inject
@@ -18,8 +18,8 @@ Construction does not perform IO. Startup dispatches only LOAD operations:
   resource path and complete committed sources → atomic Controller activation.
 - Binding / Library failure, missing Library, missing selected ID → `BLOCKED`.
 
-No Initialize, Save, legacy import, migration, fallback selection, or mode switch
-is performed. The Binding draft sets Session's Library resource cursor through
+Startup performs no Initialize, Save, legacy import, migration, fallback selection,
+or mode switch. The Binding draft sets Session's Library resource cursor through
 its public API; it is never an activation source. Activation reads confirmed
 Session observations, not Library / Binding drafts or `resolve_template()`.
 Template, Alias and Cleanup come from one Library; Extraction stays app-local.
@@ -68,9 +68,109 @@ closed and displays an explicit error. Unknown writes are not issued by startup
 UNKNOWN reconciliation requirements and warn / reconcile explicitly, not retry
 or infer non-commit from cancellation or callback failure.
 
+## Explicit selection — Slice 3B-3A
+
+These are Host APIs for callers/tests, not a production Selector. Main Window,
+Format Editor, startup entry point, local settings v3 and Manager are unchanged.
+No working-text consent UI or working-template override activation is provided.
+
+`request_template_selection(template_id)` returns a UUID intent identity. All
+selection/review/adoption APIs require the Host's owner thread, rejecting foreign
+threads before Controller or Session mutation. Selection requires current
+Shared-ready committed Binding/Library matching the Controller's
+active sources, media idle, no pending operation or unresolved reconciliation,
+and clean working text (exactly the active definition's template). Dirty text is
+rejected, not discarded; invalid/missing IDs, including None, are rejected before
+changing readiness, Session drafts or Preview. Unresolved Binding candidates
+cannot be silently rebased. A clean resource cursor may explicitly be rebuilt
+from the confirmed Binding base through Session public APIs.
+
+After admission, the Host closes the naming gate (`PENDING`), invalidating old
+plan/preflight eligibility while preserving Undo. One immutable intent captures
+Controller naming generation and input revision after this deliberate transition.
+Successor dispatch does not recapture a newer Controller generation. Each result
+must match the full pending request, intent ID, Session generations/resource path,
+current owner and captured Controller inputs before further IO or activation.
+Owned obsolete outcomes are recorded and release only their own pending slot;
+they do not modify the newer Controller or dispatch another operation.
+
+Before each selection/review Store dispatch, a short-lived Host admission guard
+owns the synchronous `changed` notification and submission. Reentrant requests
+are busy; Close returns false during admission. Before a Session request exists,
+close suppresses IO rather than inventing a Store outcome. After notification,
+the captured intent/owner, Controller inputs and Session generations are checked
+again; obsolete admission cannot submit or mutate newer Controller state. Once
+Session pending exists, its cancellation Event and normal close guard take over.
+The Host guard is released in `finally`, including synchronous submission failure;
+it adds no queue, wait, retry or delayed dispatch. Repeated close notifications
+do not recursively emit `changed` while admission is reserved.
+
+The flow is:
+
+```text
+SAVING (Binding CAS)
+→ confirmed COMMITTED Binding
+→ RELOADING_LIBRARY (same intent, background LOAD)
+→ confirmed valid Library + explicit selected ID
+→ atomic NamingConfigurationSnapshot activation
+→ ACTIVATED / SHARED_READY
+```
+
+Binding Save success is distinct from activation. Template, Alias and Cleanup
+are taken from the reloaded committed Library, not Session drafts; Extraction
+remains app-local. Only confirmed COMMITTED Save triggers the Library LOAD.
+Binding and Library are separate resources, not a cross-file atomic transaction.
+Library bytes/definitions are never written by this Host.
+
+`selection_observation` is a frozen projection of persisted selected ID (last
+current confirmed Binding observation), candidate ID, active selected ID, intent
+ID, phase, pending request, structured failure, confirmed Save result and unresolved
+Session reconciliations. It is not a claim about the file's eternally current state.
+An obsolete committed Save remains visible in `committed_save` even if Session's
+generation guard correctly prevents replacing its newer Binding observation.
+
+Failure remains fail-closed. Candidate/base and actual outcomes are retained;
+there is no write retry, fallback selection, compensation or old Binding restore.
+After confirmed Save, activation failure/cancellation/media busy uses Controller
+error `selection_saved_activation_unavailable`; the observation retains the
+specific underlying structured failure and committed Save independently. Before
+confirmed Save, the structured failure code is presented directly. Ambiguous
+dispatch keeps pending ownership and cancellation until terminal delivery.
+
+Close/cancel does not convert COMMITTED to NOT_COMMITTED. It suppresses further
+Reload/activation, records the actual terminal result and blocks current naming.
+Cancellation of obsolete intents cannot change a newer Controller. Media-busy
+observations are retained but never automatically activated when media becomes
+idle; the caller must explicitly request a fresh source review.
+
+### Read-only review / explicit adoption seam
+
+`reload_selection_sources()` creates a new explicit review intent, returning its
+UUID. It reads Binding, using `NamingSession.reconcile()` when a Binding stale/
+unknown requirement exists, then loads the same Shared Library. It does not Save,
+discard/rebase a candidate, acknowledge reconciliation or activate. External
+Legacy mode/path changes and missing selected IDs fail closed; mode/path switching
+is outside this slice. Successful review ends at `REVIEW_READY`, with the naming
+gate still closed until the caller decides.
+
+`adopt_selection_sources(intent_id)` is explicit consent to adopt those current
+reviewed values and discard the retained Binding candidate. It requires media
+idle, clean working text, a current exact review ID/generation/revision, unchanged
+Session generations, and fully validated committed sources. It uses one formal
+Controller activation, acknowledges only reconciliations observed at that Binding,
+then recreates a clean cursor through Session APIs. Foreign or superseded consent
+is rejected. Reading/adopting current values does **not** prove which historical
+UNKNOWN Save committed; its original outcome remains UNKNOWN in Session history.
+No reload automatically retries a Save or silently adopts an external change.
+
+The future UI must still provide discard/unknown/close confirmations. Existing
+Main Window close guard waits for pending operations but is not a new interactive
+reconciliation workflow. The Host retains unresolved records in memory; there is
+no persistent recovery/history and no filesystem watcher.
+
 ## Deferred boundaries
 
-Selector / persisted selection change / Template Manager wiring are 3B-3.
+Production Selector / working-text prompts / Template Manager wiring are 3B-3B.
 Shared Alias/Cleanup editing is Slice 4. Legacy import, initialization, mode and
 Library path switching are Slice 5. Existing Core, Stores, Binding schema, local
 settings v3 and media mutation semantics are unchanged.
