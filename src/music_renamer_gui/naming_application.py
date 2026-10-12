@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 from weakref import ref
 
 from PySide6.QtCore import QObject, QTimer, Signal
+from shiboken6 import isValid
 
 from music_renamer_core.naming_library_store import LoadedNamingLibrary
 from .controller import (
@@ -210,6 +211,12 @@ class NamingApplicationHost(QObject):
             and (self._intent_current() if self._selection is not None else
                  self._controller_generation == self.controller.naming_generation)
         )
+
+    @property
+    def selection_owner_available(self) -> bool:
+        """Read-only owner admission hint, not a template/source validation grant."""
+        return (isValid(self) and get_ident() == self._owner_thread
+                and not self._closing and not self._admitting and self._owner_current())
 
     @property
     def selection_observation(self) -> SelectionObservation:

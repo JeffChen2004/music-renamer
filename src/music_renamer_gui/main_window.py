@@ -9,6 +9,7 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QDialog,
     QFileDialog,
     QHeaderView,
@@ -16,16 +17,19 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from music_renamer_core import RenameStatus, TransactionOutcome, UndoOutcome
+from shiboken6 import isValid
+from music_renamer_core.naming_library_store import LoadedNamingLibrary
 
 from .alias_editor import ArtistAliasDialog
 from .controller import ApplicationController, BusyTask, NamingReadiness, PreflightDisposition
-from .naming_application import NamingApplicationHost
+from .naming_application import NamingApplicationHost, SelectionPhase
 from .naming_binding import default_naming_binding_path
 from .dialogs import DialogService, QtDialogService
 from .extraction_editor import ExtractionSettingsDialog
@@ -86,6 +90,11 @@ class MainWindow(QMainWindow):
         self.browse_button = QPushButton("瀏覽…")
 
         self.format_editor = FilenameFormatEditor()
+        self.template_selector = QComboBox()
+        self.template_selector.setObjectName("shared_template_selector")
+        self.template_selector.setPlaceholderText("共享範本尚未啟用")
+        self.template_selection_status = QLabel()
+        self.template_selection_status.setWordWrap(True)
         self.template_edit = self.format_editor.template_edit
         self.template_validation_label = self.format_editor.validation_label
         self.scan_button = QPushButton("掃描 / 重新整理預覽")
@@ -118,6 +127,12 @@ class MainWindow(QMainWindow):
         folder_layout.addWidget(self.browse_button)
         root_layout.addLayout(folder_layout)
 
+        selector_layout = QHBoxLayout()
+        selector_layout.addWidget(QLabel("共享範本："))
+        selector_layout.addWidget(self.template_selector, stretch=1)
+        root_layout.addLayout(selector_layout)
+        root_layout.addWidget(self.template_selection_status)
+
         template_layout = QHBoxLayout()
         template_layout.addWidget(self.format_editor, stretch=1)
         template_actions = QVBoxLayout()
@@ -144,6 +159,7 @@ class MainWindow(QMainWindow):
 
         self.browse_button.clicked.connect(self._browse_folder)
         self.template_edit.textChanged.connect(self._template_changed)
+        self.template_selector.activated.connect(self._template_selection_requested)
         self.scan_button.clicked.connect(self._preview_requested)
         self.alias_button.clicked.connect(self._artist_aliases_requested)
         self.title_cleanup_button.clicked.connect(self._title_cleanup_requested)
@@ -231,6 +247,139 @@ class MainWindow(QMainWindow):
             "命名設定無法使用：" + self.controller.naming_error
             if self.controller.naming_error else "本機命名設定已就緒"
         )
+        self._render_template_selector()
+
+    def _template_selection_available(self) -> bool:
+        host, active = self.naming_host, self.controller.naming_configuration
+        if (not isValid(self) or host is None or not host.selection_owner_available or active is None
+                or self.controller.naming_readiness is not NamingReadiness.SHARED_READY
+                or self.controller.busy_task is not BusyTask.NONE):
+            return False
+        view, state = host.selection_observation, host.session.state
+        draft = state.binding_draft
+        return (view.pending is None and not view.unresolved
+                and view.phase not in (SelectionPhase.SAVING,
+                    SelectionPhase.RELOADING_LIBRARY, SelectionPhase.READING_BINDING)
+                and state.binding == active.binding and state.library == active.library
+                and (draft is None or (draft.binding == state.binding.binding
+                                      and draft.base == state.binding)))
+
+    def _render_template_selector(self) -> None:
+        host = self.naming_host
+        blocker = QSignalBlocker(self.template_selector)
+        self.template_selector.clear()
+        if host is None:
+            self.template_selector.setCurrentIndex(-1)
+            self.template_selector.setEnabled(False)
+            self.template_selection_status.setText(
+                "本機模式；共享範本未啟用。"
+                if self.controller.naming_readiness is NamingReadiness.LEGACY_READY
+                else "共享範本來源尚未就緒。")
+            return
+        view = host.selection_observation
+        library = host.session.state.library
+        if isinstance(library, LoadedNamingLibrary):
+            for definition in library.library.available_templates:
+                kind = "內建" if definition.id.startswith("builtin.") else "自訂"
+                self.template_selector.addItem(f"{kind} · {definition.display_name}", definition.id)
+        self.template_selector.setCurrentIndex(
+            self.template_selector.findData(view.active_selected_id)
+            if view.active_selected_id is not None else -1)
+        del blocker
+        self.template_selector.setEnabled(self._template_selection_available())
+        phases = {
+            SelectionPhase.SAVING: "正在保存選取；尚未啟用。",
+            SelectionPhase.RELOADING_LIBRARY: "正在重新載入共享來源；尚未啟用。",
+            SelectionPhase.READING_BINDING: "正在核對來源；尚未採用。",
+            SelectionPhase.REVIEW_READY: "來源已核對；尚未採用。",
+            SelectionPhase.BLOCKED: "範本切換未完成；請核對來源，不會自動重試。",
+            SelectionPhase.OBSOLETE: "操作已過時；未啟用過時結果。",
+            SelectionPhase.ACTIVATED: "範本已啟用。" if self.controller.naming_ready
+                else "已記錄啟用結果；目前命名來源未就緒。",
+        }
+        lines = [f"已儲存：{view.persisted_selected_id or '—'}　"
+                 f"候選：{view.candidate_id or '—'}　目前啟用：{view.active_selected_id or '—'}"]
+        if view.phase in phases:
+            lines.append(phases[view.phase])
+        if view.committed_save and view.persisted_selected_id != view.active_selected_id:
+            lines.append("選取已保存，但目前啟用的範本不同。")
+        if view.failure:
+            lines.append(f"{view.failure.code}（{view.failure.operation}）")
+        if view.unresolved:
+            lines.append("有未解決的 stale／UNKNOWN 結果；需明確核對，不會重送寫入。")
+        self.template_selection_status.setText("\n".join(lines))
+
+    def _confirm_discard_working_text(self) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle("切換共享範本")
+        box.setText("放棄未保存工作格式並切換範本？")
+        box.setInformativeText("工作格式不會保存至共享 Library。")
+        discard = box.addButton("放棄未保存工作格式", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.exec()
+        return box.clickedButton() is discard
+
+    def _template_selection_requested(self, index: int) -> None:
+        if not isValid(self):
+            return
+        if not self._template_selection_available() or not 0 <= index < self.template_selector.count():
+            self.render_state()
+            return
+        host, active = self.naming_host, self.controller.naming_configuration
+        template_id = self.template_selector.itemData(index)
+        if template_id == active.binding.binding.selected_template_id:
+            self.render_state()
+            return
+        revision, generation = self.controller.input_revision, self.controller.naming_generation
+        controller = self.controller
+        working_text = controller.template_text
+        restore = None
+        try:
+            # Resolve by stable ID with the formal catalog, never by label text.
+            active.library.library.resolve_template(template_id)
+            clean_text = active.validated_values()[0]
+            if self.controller.template_text != clean_text:
+                if not self._confirm_discard_working_text():
+                    if isValid(self):
+                        self.render_state()
+                    return
+                # Modal confirmation can process events. Consent does not grant
+                # authority over newer inputs, sources, ownership or media work.
+                if not isValid(self):
+                    return
+                if (self.controller is not controller or self.naming_host is not host
+                        or not self._template_selection_available()
+                        or self.controller.naming_configuration != active
+                        or (revision, generation) != (self.controller.input_revision,
+                                                     self.controller.naming_generation)):
+                    self.render_state()
+                    return
+                self.controller.set_template_text(clean_text)  # Explicit discard only.
+                restore = (controller.input_revision, controller.naming_generation,
+                           host.selection_observation.intent_id, host.session.state)
+            host.request_template_selection(template_id)
+        except (ValueError, RuntimeError) as error:
+            if not isValid(self):
+                return
+            # A pre-admission rejection is not a failed admitted write. Restore
+            # only our own temporary text, never a newer input/source or intent.
+            if (restore is not None and self.controller is controller and self.naming_host is host
+                    and isValid(host) and controller.naming_configuration == active
+                    and controller.template_text == clean_text
+                    and controller.input_revision == restore[0]
+                    and (controller.naming_generation == restore[1]
+                         or controller.naming_readiness in (NamingReadiness.PENDING, NamingReadiness.BLOCKED))
+                    and host.selection_observation.intent_id == restore[2]
+                    and host.session.state == restore[3]
+                    and host.session.state.pending is None):
+                # A newly closed gate may advance naming generation without
+                # changing inputs/sources. Keep that gate/generation; only undo
+                # our temporary text, never restore plan/preflight state.
+                controller.set_template_text(working_text)
+            QMessageBox.warning(self, "無法切換範本", getattr(error, "code", str(error)))
+        if isValid(self):
+            self.render_state()
 
     def _browse_folder(self) -> None:
         initial = (

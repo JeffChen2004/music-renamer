@@ -52,7 +52,8 @@ real terminal media outcomes retain their existing contracts.
 
 Shared / loading / blocked states disable local Alias/Cleanup editors, and their
 direct handlers also reject editing. Shared rules are read-only in this slice.
-Format Editor remains session working text. No selector or manager entry exists.
+Format Editor remains session working text. Shared Template Selector is wired
+as described below; no Template Manager entry exists.
 
 Main Window keeps naming close owners separately from media busy state. Pending
 naming operations request cancellation and reject immediate close; the event
@@ -70,9 +71,9 @@ or infer non-commit from cancellation or callback failure.
 
 ## Explicit selection — Slice 3B-3A
 
-These are Host APIs for callers/tests, not a production Selector. Main Window,
-Format Editor, startup entry point, local settings v3 and Manager are unchanged.
-No working-text consent UI or working-template override activation is provided.
+These Host APIs are now used by the Main Window Selector (3B-3B1). Format Editor,
+startup entry point, local settings v3 and Manager remain unchanged. The Host
+itself supplies no consent UI or working-template override activation.
 
 `request_template_selection(template_id)` returns a UUID intent identity. All
 selection/review/adoption APIs require the Host's owner thread, rejecting foreign
@@ -163,14 +164,66 @@ is rejected. Reading/adopting current values does **not** prove which historical
 UNKNOWN Save committed; its original outcome remains UNKNOWN in Session history.
 No reload automatically retries a Save or silently adopts an external change.
 
-The future UI must still provide discard/unknown/close confirmations. Existing
+The Selector provides working-text discard/cancel confirmation, but interactive
+unknown reconciliation/adoption and Manager integration remain deferred. Existing
 Main Window close guard waits for pending operations but is not a new interactive
 reconciliation workflow. The Host retains unresolved records in memory; there is
 no persistent recovery/history and no filesystem watcher.
 
+## Main Window Shared Template Selector — Slice 3B-3B1
+
+The ComboBox uses stable template IDs as item data and displays Built-in/Custom
+names from the confirmed Library catalog. It shows the active ID, never treating
+the candidate or newly persisted ID as activated. Missing active IDs leave no
+selected row; there is no default fallback. Separate text shows persisted,
+candidate and active IDs, phases, structured failures and unresolved outcomes.
+Programmatic refresh blocks signals; only user `activated` dispatches selection.
+
+Legacy, naming pending/blocked, media busy, pending Store work, unresolved
+reconciliation or observations inconsistent with the active snapshot disable
+selection. The handler also checks these preconditions, not only widget state.
+Selection sends an intent to the existing Host; GUI performs no Store IO, draft
+writes, CAS, template rendering or activation of its own.
+
+Selecting a different ID with dirty working text prompts discard/cancel, defaulting
+to cancel. Cancel preserves text/configuration and performs no Save. After explicit
+consent, the existing Controller working-text setter temporarily restores the
+active committed template so the formal Host can admit selection. This is not an atomic override
+or Library edit. Confirmation may process events, so host identity, readiness,
+media state, snapshot, input revision and naming generation are rechecked before
+discard. Superseded consent does not change newer inputs. Selecting the already
+active ID is a no-op, including dirty text.
+
+`selection_owner_available` is a read-only Host hint computed from existing
+QObject validity, owner-thread/ownership, closing and admission flags. It performs
+no IO and does not grant admission or validate sources/templates. GUI checks it
+again after confirmation (also checking Window validity); a closed/disposed owner
+does not discard working text. This check alone is not a reentrancy guarantee.
+
+If the Host synchronously rejects before accepting any new selection intent or
+pending request, GUI conditionally restores its temporary text only while Window,
+Controller/Host identities, active configuration, input revision, clean text,
+intent identity and complete Session state still match the checkpoint. Restoration
+uses the normal text setter, advancing revision and invalidating plans; it never
+restores old Preview/preflight eligibility. A newly closed PENDING/BLOCKED gate
+may advance naming generation without changing inputs/sources; text restoration
+preserves that newer gate, generation and error, never rewinding them. A changed
+generation with an open gate is not rolled back. Newer inputs/owners are not overwritten.
+Once an intent is accepted, even synchronous submission failure/cancellation or
+later NOT_COMMITTED/stale/UNKNOWN is not admission rollback. Accepted selection
+outcomes and newer active configuration remain under the existing Host policy.
+
+Binding COMMITTED shows persisted/active divergence while Library Reload runs.
+Only confirmed Host activation updates the editor and active ComboBox selection.
+Failed activation, stale and UNKNOWN remain explicit, with no retry, compensation
+or implicit fallback. This slice displays blocked recovery requirements but adds
+no Reload/adoption buttons; callers of the existing Host review APIs remain explicit.
+Preview/preflight invalidation, Undo preservation and pending close remain owned
+by the existing Controller/Host contracts. Shared Alias/Cleanup stay read-only.
+
 ## Deferred boundaries
 
-Production Selector / working-text prompts / Template Manager wiring are 3B-3B.
+Template Manager wiring and further recovery UI are deferred beyond 3B-3B1.
 Shared Alias/Cleanup editing is Slice 4. Legacy import, initialization, mode and
 Library path switching are Slice 5. Existing Core, Stores, Binding schema, local
 settings v3 and media mutation semantics are unchanged.
