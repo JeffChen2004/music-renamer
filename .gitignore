@@ -6,3 +6,4 @@ __pycache__/
 build/
 dist/
 test_samples/
+.dev-shared-smoke/
