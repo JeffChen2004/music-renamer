@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import get_ident
 from uuid import UUID, uuid4
 from weakref import ref
@@ -19,6 +19,7 @@ from music_renamer_core.naming_library import (
     MUSIC_RENAMER_TEMPLATE_ID, NamingLibraryError, TemplateDefinition,
 )
 from music_renamer_core.naming_library_store import LoadedNamingLibrary, MissingNamingLibrary
+from music_renamer_core.normalization import ArtistAliasRule, TitleCleanupRule
 from .naming_binding import NamingBinding, NamingMode
 from .naming_session import NamingSession, NamingSessionError, Operation, Outcome, Resource, StoreResult, Unavailable
 from .naming_store_runner import ThreadPoolStoreRunner
@@ -241,6 +242,17 @@ class TemplateManagerHost(QObject):
 
     def edit(self, template_id, name, template):
         self._apply(self._draft().edit_template(template_id, display_name=name, template=template))
+
+    def update_rules(self, *, artist_aliases: tuple[ArtistAliasRule, ...],
+                     title_cleanup_rules: tuple[TitleCleanupRule, ...]) -> None:
+        """Validate both raw rule tuples, then update the complete draft once.
+
+        Preserves pending template edits and the Session's original CAS base.
+        This does not save, reload, normalize persisted spelling, or activate.
+        """
+        candidate = replace(self._draft(), artist_aliases=artist_aliases,
+                            title_cleanup_rules=title_cleanup_rules)
+        self._apply(candidate)
 
     def delete(self, template_id, *, replacement_default_id=None):
         library = self._draft()

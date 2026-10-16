@@ -41,6 +41,28 @@ Save 不關閉 Dialog，也不 Apply Template；成功後仍可繼續編輯。
 
 ## Persistence / errors
 
+### Rules draft API — Slice 4A
+
+`TemplateManagerHost.update_rules(*, artist_aliases, title_cleanup_rules)` 接受
+immutable typed tuples（`ArtistAliasRule` / `TitleCleanupRule`）。兩組必須明確提供；
+只修改一組時，caller 傳入目前 Library draft 的另一組，不從舊 observation 重建。
+API 經既有 `_draft()` admission，使用 `replace()` 從目前完整 Library 建立候選，
+由正式 `NamingLibrary` 驗證全部欄位，成功後才經 `_apply()` 更新一次 Session draft。
+不新增平行 validator，不使用 validators 的 normalized output 改寫原始字串。
+
+驗證失敗保留原 Session state、draft/base token/generation，不發 changed 或 Store
+operation；成功沿用 Session contract，draft generation 增加一次，Library revision
+保持原值，原 CAS base 不變。未保存的 Template/default/其他規則與宣告順序完整保留。
+`changed` 在完整 draft 更新後才發出，同步 observer 看不到只更新一組的中間狀態；
+observer 後續合法編輯不會被原呼叫返回時覆寫。
+
+Pending Save/Reload、closing/sealed、close reservation 與 owner-thread 限制沿用既有
+Host/Session；stale/UNKNOWN 仍允許保留及編輯草稿，但 unresolved reconciliation
+阻擋 Save，不能藉此更新 base、清除 outcome、盲目 retry 或自動 rebase。
+本 API 不做 Store IO、Save/Reload、Controller activation 或媒體 planning；清理成空
+歌曲標題仍由 planning-time validation 處理。這不是跨檔案 atomic transaction。
+本階段沒有新增 Rules GUI、Main Window 接線、Legacy Import 或 Mode Switching。
+
 Load/Save 全部經 Session → observed runner adapter → 正式 background Runner/Store。
 Adapter 先交給 `accept_result()` 驗證完整 operation identity/generations，再通知 view。
 Foreign/duplicate results 不更新 host result；stale committed outcome 仍保留，不把
