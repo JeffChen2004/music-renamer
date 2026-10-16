@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import dataclass, replace
+from enum import Enum
 from threading import get_ident
 from uuid import UUID, uuid4
 from weakref import ref
@@ -75,6 +76,12 @@ class _ObservedRunner:
         def delivered(result):
             host.receive(result, callback)
         host.runner.submit(request, cancellation, delivered)
+
+
+class TemplateFormOperation(Enum):
+    UNCHANGED = "unchanged"
+    ADD = "add"
+    EDIT = "edit"
 
 
 class TemplateManagerHost(QObject):
@@ -253,6 +260,44 @@ class TemplateManagerHost(QObject):
         candidate = replace(self._draft(), artist_aliases=artist_aliases,
                             title_cleanup_rules=title_cleanup_rules)
         self._apply(candidate)
+
+    def update_forms(self, *, template_operation: TemplateFormOperation,
+                     artist_aliases: tuple[ArtistAliasRule, ...],
+                     title_cleanup_rules: tuple[TitleCleanupRule, ...],
+                     template_id: str | None = None, name: str | None = None,
+                     template: str | None = None) -> str | None:
+        """Apply one optional template edit and both rule tuples as one draft.
+
+        ADD may generate a custom ID; EDIT requires an explicit existing ID.
+        Both require a complete name/body. UNCHANGED rejects template fields.
+        Returns the affected template ID (None for UNCHANGED), not activation.
+        All intermediate Core models are local; only the final candidate is
+        applied. No IO, rebase, revision assignment, or configuration activation.
+        """
+        library = self._draft()
+        if not isinstance(template_operation, TemplateFormOperation):
+            raise NamingSessionError("invalid_template_operation")
+        affected_id = None
+        if template_operation is TemplateFormOperation.UNCHANGED:
+            if any(value is not None for value in (template_id, name, template)):
+                raise NamingSessionError("unexpected_template_fields")
+        else:
+            target = ("custom." + uuid4().hex
+                      if template_operation is TemplateFormOperation.ADD and template_id is None
+                      else template_id)
+            # TemplateDefinition enforces complete input even though the pure
+            # edit_template API otherwise treats None name/body as unchanged.
+            definition = TemplateDefinition(target, name, template)
+            if template_operation is TemplateFormOperation.ADD:
+                library = library.add_template(definition)
+            else:
+                library = library.edit_template(definition.id,
+                    display_name=definition.display_name, template=definition.template)
+            affected_id = definition.id
+        candidate = replace(library, artist_aliases=artist_aliases,
+                            title_cleanup_rules=title_cleanup_rules)
+        self._apply(candidate)
+        return affected_id
 
     def delete(self, template_id, *, replacement_default_id=None):
         library = self._draft()

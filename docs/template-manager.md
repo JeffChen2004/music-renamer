@@ -63,6 +63,35 @@ Host/Session；stale/UNKNOWN 仍允許保留及編輯草稿，但 unresolved rec
 歌曲標題仍由 planning-time validation 處理。這不是跨檔案 atomic transaction。
 本階段沒有新增 Rules GUI、Main Window 接線、Legacy Import 或 Mode Switching。
 
+### Combined-form draft API — Slice 4B-1
+
+`TemplateManagerHost.update_forms(*, template_operation, artist_aliases,
+title_cleanup_rules, template_id=None, name=None, template=None)` 提供跨表單的單次
+draft 更新；`template_operation` 必須是本 GUI module 的 `TemplateFormOperation`：
+
+- `UNCHANGED`：只更新兩組 Rules；禁止提供 template_id/name/template。
+- `ADD`：新增一筆 custom Template；name/body 必須完整提供，template_id 未提供時
+  沿用 `custom.<UUID hex>`。明確提供的非法 ID 不會被替換。
+- `EDIT`：編輯一筆既有 custom Template；ID/name/body 必須完整提供。None ID 不
+  表示 default，None name/body 亦不表示保留舊值；built-in 仍不可修改。
+
+非法操作回 `NamingSessionError(invalid_template_operation)`；UNCHANGED 攜帶 Template
+欄位回 `unexpected_template_fields`。Template/Rules admission errors 沿用正式
+`TemplateDefinition` / `NamingLibrary` 的 structured errors，不建立另一套語意。
+回傳新增/編輯的 Template ID；UNCHANGED 回 None。回傳值不是 active selection，
+也不保證同步 observer 後續未再修改 draft。
+
+API 從目前完整 Manager draft 建立 local candidate，透過 Core 純 add/edit CRUD
+保留 ID/name uniqueness、built-in protection 與正式 validation；最後替換兩組 Rules。
+這些中間 immutable models 不進 Session、不發通知。全部成功後才呼叫一次 `_apply()`，
+draft generation 增加一次，原 CAS base/revision/default/其他 Templates 不變。
+任一 Template 或 Rules 無效，Session state 完全不變且不發 changed。
+Admission、reentrancy、stale/UNKNOWN 保留草稿及阻擋 Save 的政策與 4A 相同。
+
+既有 add/edit/delete/update_rules/Save/Reload/Discard 不變。不接收任意完整 Library，
+不提供刪除/變更 default/Binding/activation 的旁路。本階段只有 Host API，尚未加入
+4B-2 GUI 分頁、Widgets 或新的 Dialog Save workflow。
+
 Load/Save 全部經 Session → observed runner adapter → 正式 background Runner/Store。
 Adapter 先交給 `accept_result()` 驗證完整 operation identity/generations，再通知 view。
 Foreign/duplicate results 不更新 host result；stale committed outcome 仍保留，不把
