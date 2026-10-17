@@ -13,7 +13,7 @@ from shiboken6 import isValid
 from PySide6.QtCore import QObject, QSignalBlocker, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout,
+    QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from music_renamer_core.naming_library import (
@@ -25,6 +25,7 @@ from .naming_binding import NamingBinding, NamingMode
 from .naming_session import NamingSession, NamingSessionError, Operation, Outcome, Resource, StoreResult, Unavailable
 from .naming_store_runner import ThreadPoolStoreRunner
 from .naming_close import NamingClosePreflight
+from .shared_rules_editor import SharedRulesEditor
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,8 +394,14 @@ class TemplateManagerDialog(QDialog):
         self._close_accepted = False
         self._close_in_progress = False
         self._close_generation = 0
+        self._form_generation = 0
+        self._confirmation_generation = 0
+        self._confirming = False
+        self._applying = False
+        self._rules_base = ((), ())
+        self._rules_token = None
         self.setWindowTitle("管理檔名範本")
-        self.resize(760, 480)
+        self.resize(900, 600)
         self.list = QListWidget()
         self.name_edit = QLineEdit()
         self.template_edit = QLineEdit()
@@ -409,14 +416,25 @@ class TemplateManagerDialog(QDialog):
         form.addRow("刪除預設時的替代項目：", self.replacement_combo)
         root = QVBoxLayout(self)
         root.addWidget(QLabel("管理 Library 草稿；保存不會套用至目前命名設定。"))
-        root.addWidget(self.list)
-        root.addLayout(form)
+        self.tabs = QTabWidget(self)
+        template_page = QWidget(self.tabs)
+        template_layout = QVBoxLayout(template_page)
+        template_layout.addWidget(self.list)
+        template_layout.addLayout(form)
+        template_actions = QHBoxLayout()
+        template_layout.addLayout(template_actions)
+        self.alias_editor = SharedRulesEditor(parent=self.tabs)
+        self.cleanup_editor = SharedRulesEditor(cleanup=True, parent=self.tabs)
+        self.tabs.addTab(template_page, "範本")
+        self.tabs.addTab(self.alias_editor, "藝人別名")
+        self.tabs.addTab(self.cleanup_editor, "標題清理")
+        root.addWidget(self.tabs)
         root.addWidget(self.draft_label)
         actions = QHBoxLayout()
         for attribute, label, action in (
             ("add_button", "新增", self.begin_add),
             ("copy_button", "複製", self.copy_selected),
-            ("apply_button", "套用表單至草稿", self.apply_form),
+            ("apply_button", "套用所有表單至草稿", self.apply_form),
             ("delete_button", "刪除", self.delete_selected),
             ("save_button", "保存 Library", self.save),
             ("reload_button", "重新讀取", self.reload),
@@ -427,35 +445,75 @@ class TemplateManagerDialog(QDialog):
             button = QPushButton(label)
             setattr(self, attribute, button)
             button.clicked.connect(action)
-            actions.addWidget(button)
+            (template_actions if attribute in ("add_button", "copy_button", "delete_button") else actions).addWidget(button)
         root.addWidget(self.status_label)
         root.addLayout(actions)
         self.list.currentItemChanged.connect(self._selection_changed)
-        self.name_edit.textChanged.connect(self._update_actions)
-        self.template_edit.textChanged.connect(self._update_actions)
+        self.name_edit.textChanged.connect(self._form_edited)
+        self.template_edit.textChanged.connect(self._form_edited)
+        self.alias_editor.changed.connect(self._form_edited)
+        self.cleanup_editor.changed.connect(self._form_edited)
         host.changed.connect(self.refresh)
         self.refresh()
 
     @property
-    def form_dirty(self):
+    def template_form_dirty(self):
         return (self.name_edit.text(), self.template_edit.text()) != self._form_base
+
+    @property
+    def rules_dirty(self):
+        return (self.alias_editor.rules, self.cleanup_editor.rules) != self._rules_base
+
+    @property
+    def form_dirty(self):
+        return self.template_form_dirty or self.rules_dirty
+
+    def _form_edited(self, *args):
+        self._form_generation += 1
+        self._update_actions()
 
     def _close_form_checkpoint(self):
         return (self.name_edit.text(), self.template_edit.text(), self._form_base,
                 self._selected_id, self._adding, self._close_accepted,
-                self._close_in_progress, self._close_generation)
+                self._close_in_progress, self._close_generation, self._form_generation,
+                self.alias_editor.rules, self.cleanup_editor.rules, self._rules_base,
+                self._form_token, self._rules_token, self._confirming,
+                self._confirmation_generation, self._applying)
 
     @property
     def close_in_progress(self):
         """Readonly observation; closing confirmation is not Host sealing."""
-        return self._close_in_progress
+        return self._close_in_progress or self._confirming or self._applying
 
     def close_preflight(self):
         """No prompts/discard; future Window coordination must include this view."""
         return self.host.close_preflight(dialog=self)
 
     def _confirm(self, reason):
-        return self._question(reason) if self._ask is None else self._ask(reason)
+        if self._confirming:
+            return False
+        self._confirming = True
+        self._confirmation_generation += 1
+        host, state = self.host, self.host.session.state
+        checkpoint = self._close_form_checkpoint()
+        try:
+            consent = self._question(reason) if self._ask is None else self._ask(reason)
+            current = (isValid(self) and isValid(host) and self.host is host
+                       and host.session.state is state and checkpoint == self._close_form_checkpoint()
+                       and not host._closing and host._close_reservation is None)
+            if not current and isValid(self):
+                self.status_label.setText("form_changed: 確認期間輸入或來源已改變；請重新確認。")
+            return bool(consent) and current
+        finally:
+            self._confirming = False
+            self._recover_actions_after_guard()
+
+    def _recover_actions_after_guard(self):
+        # Outer close/apply cleanup owns recovery while its guard is active.
+        # Recompute availability only; never refresh forms or mutate Session.
+        if (isValid(self) and not self._close_accepted and not self.close_in_progress
+                and isValid(self.host)):
+            self._update_actions()
 
     @Slot()
     def _recover_delivery(self):
@@ -463,7 +521,7 @@ class TemplateManagerDialog(QDialog):
 
     def _question(self, reason):
         messages = {
-            "form": "表單尚未套用。放棄表單修改並繼續？（否：留在目前表單）",
+            "form": "範本表單尚未套用。放棄範本表單並繼續？其他分頁修改會保留。",
             "reload": "重新讀取會保留未保存草稿，不會自動合併或捨棄。繼續？",
             "discard": "放棄本地表單與 Library 草稿修改？已提交的資料不會撤銷。",
             "unknown": "仍有未解決的提交結果；關閉後 host 會保留記錄。確定關閉？",
@@ -487,7 +545,22 @@ class TemplateManagerDialog(QDialog):
             return None
 
     def _discard_form(self):
-        return not self.form_dirty or self._confirm("form")
+        return not self.template_form_dirty or self._confirm("form")
+
+    def _editable(self):
+        return (isValid(self) and not self.close_in_progress and self.host.terminal_owner_available
+                and isinstance(self.host.session.state.library, LoadedNamingLibrary))
+
+    def _require_editable(self):
+        if not self._editable():
+            raise NamingSessionError("busy" if self.close_in_progress or self.host.session.state.pending else "owner_unavailable")
+
+    def _sync_rules(self):
+        library = self.host.library
+        self._rules_base = (library.artist_aliases, library.title_cleanup_rules) if library is not None else ((), ())
+        self._rules_token = self._current_form_token()
+        self.alias_editor.set_rules(self._rules_base[0])
+        self.cleanup_editor.set_rules(self._rules_base[1])
 
     def _current_form_token(self):
         state = self.host.session.state
@@ -507,19 +580,26 @@ class TemplateManagerDialog(QDialog):
             self.template_edit.setText(definition.template)
 
     def _selection_changed(self, current, previous):
-        if self._refreshing or current is None:
+        if self._close_accepted or self._refreshing or current is None:
             return
-        if not self._discard_form():
+        requested_id = current.data(Qt.ItemDataRole.UserRole)
+        if not self._editable() or not self._discard_form():
             with QSignalBlocker(self.list):
-                self.list.setCurrentItem(previous)
+                for row in range(self.list.count()):
+                    if self.list.item(row).data(Qt.ItemDataRole.UserRole) == self._selected_id:
+                        self.list.setCurrentRow(row)
+                        break
             return
-        self._show_entry(current.data(Qt.ItemDataRole.UserRole))
+        self._form_generation += 1
+        self._show_entry(requested_id)
         self.refresh()
 
     def refresh(self):
         library = self.host.library
         state = self.host.session.state
         result = self.host.last_result
+        if not self.rules_dirty:
+            self._sync_rules()
         if (result is not None and result.request.operation is Operation.LOAD
                 and result is not self._seen_load_result):
             self._seen_load_result = result
@@ -589,7 +669,9 @@ class TemplateManagerDialog(QDialog):
         state = self.host.session.state
         idle = state.pending is None
         loaded = isinstance(state.library, LoadedNamingLibrary) and self.host.library is not None
-        editable = idle and loaded
+        editable = self._editable() and loaded
+        self.alias_editor.setEnabled(editable)
+        self.cleanup_editor.setEnabled(editable)
         revision = state.library.token.revision if isinstance(state.library, LoadedNamingLibrary) else "—"
         self.draft_label.setText(
             f"已讀取 revision：{revision} · 表單：{'未套用' if self.form_dirty else '無修改'} · "
@@ -601,20 +683,20 @@ class TemplateManagerDialog(QDialog):
         self.template_edit.setReadOnly(not form_editable or builtin and not self._adding)
         self.add_button.setEnabled(editable)
         self.copy_button.setEnabled(editable and self._selected_id is not None)
-        self.apply_button.setEnabled(form_editable and (self._adding or not builtin) and self.form_dirty)
+        self.apply_button.setEnabled(editable and self.form_dirty)
         protected = self.host.protected_template_ids
         self.delete_button.setEnabled(editable and self._selected_id is not None and not builtin
                                       and protected is not None and self._selected_id not in protected)
         self.delete_button.setToolTip("未提供可靠 selection context，禁止刪除。" if protected is None else
                                      "已保存的選取範本不能刪除。" if self._selected_id in protected else "")
-        self.save_button.setEnabled(editable and self.host.dirty and not state.reconciliations)
+        self.save_button.setEnabled(editable and (self.host.dirty or self.form_dirty) and not state.reconciliations)
         self.reload_button.setEnabled(idle)
         self.reset_button.setEnabled(editable and all(x.observed == state.library for x in state.reconciliations))
         self.replacement_combo.setEnabled(editable)
         self.delivery_button.setEnabled(self.host.undelivered_result is not None)
 
     def begin_add(self):
-        if self.host.session.state.pending is not None:
+        if not self._editable():
             self._error(NamingSessionError("busy"))
             return
         if not self._discard_form():
@@ -624,31 +706,65 @@ class TemplateManagerDialog(QDialog):
         self._adding = True
         self._form_base = ("", "")
         self._form_token = self._current_form_token()
-        self.name_edit.clear()
-        self.template_edit.clear()
+        self._form_generation += 1
+        with QSignalBlocker(self.name_edit), QSignalBlocker(self.template_edit):
+            self.name_edit.clear()
+            self.template_edit.clear()
         self.refresh()
         self.name_edit.setFocus()
 
     def apply_form(self):
-        name, template = self.name_edit.text(), self.template_edit.text()
-        def apply():
-            if not self._adding and self._selected_id is None:
-                raise NamingSessionError("missing_template")
-            if (self.host.session.state.library_draft is None
-                    and self._form_token != self._current_form_token()):
+        return self._run(self._apply_forms)
+
+    def _apply_forms(self, *, save=False):
+        self._require_editable()
+        if self._selection_missing and not self.form_dirty:
+            raise NamingSessionError("missing_template")
+        state, generation, host = self.host.session.state, self._form_generation, self.host
+        library = host.library
+        if self.template_form_dirty or self._adding:
+            if self._form_token != self._current_form_token():
                 raise NamingSessionError("reload_required")
-            if self._adding:
-                selected = self.host.add(name, template)
-            else:
-                self.host.edit(self._selected_id, name, template)
-                selected = self._selected_id
-            self._show_entry(selected)
-            self.refresh()
+            if not self._adding:
+                definition = library.resolve_template(self._selected_id)
+                if (definition.display_name, definition.template) != self._form_base:
+                    raise NamingSessionError("reload_required")
+            operation = TemplateFormOperation.ADD if self._adding else TemplateFormOperation.EDIT
+            template_args = dict(name=self.name_edit.text(), template=self.template_edit.text())
+            if not self._adding:
+                template_args["template_id"] = self._selected_id
+        else:
+            operation, template_args = TemplateFormOperation.UNCHANGED, {}
+        if (self.rules_dirty and (self._rules_token != self._current_form_token()
+                or (library.artist_aliases, library.title_cleanup_rules) != self._rules_base)):
+            raise NamingSessionError("reload_required")
+        aliases, cleanup = self.alias_editor.rules, self.cleanup_editor.rules
+        self._applying = True
+        try:
+            selected = host.update_forms(template_operation=operation, artist_aliases=aliases,
+                                         title_cleanup_rules=cleanup, **template_args)
+            after = host.session.state
+            if (not isValid(self) or self.host is not host or not host.terminal_owner_available
+                    or generation != self._form_generation
+                    or after.draft_generation != state.draft_generation + 1
+                    or after.binding_generation != state.binding_generation
+                    or after.library is not state.library):
+                raise NamingSessionError("form_changed")
+            self._sync_rules()
+            if selected is not None:
+                self._show_entry(selected)
+            elif self._selected_id is not None:
+                self._show_entry(self._selected_id)
+            if save:
+                host.save()
             return True
-        return self._run(apply)
+        finally:
+            self._applying = False
+            if isValid(self):
+                self.refresh()
 
     def copy_selected(self):
-        if not self._discard_form():
+        if not self._editable() or not self._discard_form():
             return
         def copy():
             entry = self.host.library.resolve_template(self._selected_id)
@@ -658,7 +774,7 @@ class TemplateManagerDialog(QDialog):
         self._run(copy)
 
     def delete_selected(self):
-        if not self._discard_form():
+        if not self._editable() or not self._discard_form():
             return
         def delete():
             library = self.host.library
@@ -671,30 +787,56 @@ class TemplateManagerDialog(QDialog):
         self._run(delete)
 
     def save(self):
-        if self.form_dirty and self.apply_form() is not True:
-            return
-        self._run(self.host.save)
+        def save():
+            self._require_editable()
+            if self.host.session.state.reconciliations:
+                raise NamingSessionError("reconciliation_required")
+            if self.form_dirty:
+                return self._apply_forms(save=True)
+            return self.host.save()
+        self._run(save)
 
     def reload(self):
+        if self.close_in_progress:
+            return
         if (self.form_dirty or self.host.dirty) and not self._confirm("reload"):
             return
         self._run(self.host.reload)
 
     def use_loaded_library(self):
+        if self.close_in_progress:
+            return
         if (self.form_dirty or self.host.dirty) and not self._confirm("discard"):
             return
         def reset():
-            self.host.use_loaded_library()
+            generation = self._form_generation
+            before = self.host.session.state
+            self._applying = True
+            try:
+                self.host.use_loaded_library()
+            finally:
+                self._applying = False
+            after = self.host.session.state
+            if (generation != self._form_generation or not self.host.terminal_owner_available
+                    or after.draft_generation != before.draft_generation + 2
+                    or after.library is not before.library
+                    or after.library_draft is None
+                    or after.library_draft.library is not before.library.library):
+                raise NamingSessionError("form_changed")
             self._selected_id = None
             self._selection_missing = False
             self._adding = False
             self._form_base = ("", "")
+            with QSignalBlocker(self.name_edit), QSignalBlocker(self.template_edit):
+                self.name_edit.clear()
+                self.template_edit.clear()
+            self._sync_rules()
             self.refresh()
         self._run(reset)
 
     def done(self, result):
         # All ordinary accept/reject/Escape/X routes share this nonblocking guard.
-        if self._close_in_progress:
+        if self.close_in_progress:
             return
         self._close_in_progress = True
         self._close_generation += 1
@@ -710,18 +852,26 @@ class TemplateManagerDialog(QDialog):
                 return
             if (self.form_dirty or self.host.dirty) and not self._confirm("discard"):
                 return
+            generation = self._form_generation
+            before = self.host.session.state
             self.host.discard_local_changes()
+            if (generation != self._form_generation or not self.host.terminal_owner_available
+                    or self.host.session.state.draft_generation != before.draft_generation + 1):
+                return
             self._selected_id = None
             self._selection_missing = False
             self._adding = False
             self._form_base = ("", "")
-            self.name_edit.clear()
-            self.template_edit.clear()
+            with QSignalBlocker(self.name_edit), QSignalBlocker(self.template_edit):
+                self.name_edit.clear()
+                self.template_edit.clear()
+            self._sync_rules()
             self.refresh()
             super().done(result)
             self._close_accepted = True
         finally:
             self._close_in_progress = False
+            self._recover_actions_after_guard()
 
     def closeEvent(self, event):
         self.reject()

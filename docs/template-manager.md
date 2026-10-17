@@ -3,7 +3,8 @@
 GUI 元件為 `music_renamer_gui.template_manager`，已接入正式 Main Window；
 Shared Mode 的 Manager Save 經 Application 自行 Review 後，由使用者明確 Adoption。
 沒有 mode switching、
-legacy import、Binding selection Save、Library Initialize 或 Shared Alias/Cleanup editor。
+legacy import、Binding selection Save 或 Library Initialize。Dialog 現已提供 Shared
+Alias/Cleanup editor；既有 Legacy local editors 與 local settings 保持獨立。
 不改 settings v3、package version、Scan revision、Preview、Rename 或 Undo。
 
 ## Explicit context / ownership
@@ -61,7 +62,7 @@ Host/Session；stale/UNKNOWN 仍允許保留及編輯草稿，但 unresolved rec
 阻擋 Save，不能藉此更新 base、清除 outcome、盲目 retry 或自動 rebase。
 本 API 不做 Store IO、Save/Reload、Controller activation 或媒體 planning；清理成空
 歌曲標題仍由 planning-time validation 處理。這不是跨檔案 atomic transaction。
-本階段沒有新增 Rules GUI、Main Window 接線、Legacy Import 或 Mode Switching。
+此 API 本身不新增 Main Window 接線、Legacy Import 或 Mode Switching。
 
 ### Combined-form draft API — Slice 4B-1
 
@@ -89,8 +90,32 @@ draft generation 增加一次，原 CAS base/revision/default/其他 Templates �
 Admission、reentrancy、stale/UNKNOWN 保留草稿及阻擋 Save 的政策與 4A 相同。
 
 既有 add/edit/delete/update_rules/Save/Reload/Discard 不變。不接收任意完整 Library，
-不提供刪除/變更 default/Binding/activation 的旁路。本階段只有 Host API，尚未加入
-4B-2 GUI 分頁、Widgets 或新的 Dialog Save workflow。
+不提供刪除/變更 default/Binding/activation 的旁路。Dialog 的跨分頁操作使用此 API，
+不以多次 setter 模擬完整更新。
+
+### Shared Rules GUI — Slice 4B-2
+
+同一個 Dialog 提供「範本」、「藝人別名」、「標題清理」三個分頁，共用一個
+Host/Session/Library draft，以及 Apply/Save/Reload/Discard/Close。Alias 支援新增、
+直接編輯、刪除；Cleanup 另有上移/下移與固定 prefix/suffix 類型。Widgets 只保存
+working rows，不做 persistence、trim、NFC 改寫、排序或去重；正式驗證由 Core 負責。
+
+未套用表單與已套用但未保存的 Library draft 分開顯示。隱藏分頁的修改也算 dirty。
+切換/新增/複製/刪除 Template 只提示放棄目前 Template 表單，不丟棄 Rules working
+rows；同時只允許一筆未套用 Template。Apply 與 dirty Save 將所有分頁一次傳入
+`update_forms()`；Template 或任一 Rules 無效時，不更新 Session、不發中間通知、
+不呼叫 Save。全部有效後單次更新 draft；Save 才進行正式背景 CAS。
+
+表單保留原來源 token 與 Rules baseline；Reload 不讓過時 working rows 直接取得新
+token。Clean Reload 同步乾淨表單；dirty rows/draft 保留，必須明確採用已讀取結果，
+不得 silent rebase。Stale/UNKNOWN 仍先 reconciliation read，再明確處理草稿。
+Library Save 不等於 Application Review/Adoption，Dialog 不改 Controller active config。
+
+所有確認保存完整跨頁 checkpoint、Session observation identity 與 monotonic edit
+generation；即使輸入 A→B→A，舊同意也失效。確認期間阻止重入的 Dialog/Window
+close；確認/套用 guard 均以 finally 解除。同步 changed observer 若編輯新表單或
+改變 Session ownership，舊流程不清除新輸入、不追加 Save。Pending close 仍只要求
+取消並等待正式 terminal result；不將已提交或 UNKNOWN 改成未提交。
 
 Load/Save 全部經 Session → observed runner adapter → 正式 background Runner/Store。
 Adapter 先交給 `accept_result()` 驗證完整 operation identity/generations，再通知 view。
@@ -205,6 +230,6 @@ Window 列出所有 owner，納入實際 Dialog，完成 dirty/UNKNOWN consent �
 Dialog 使用 WindowModal `open()`，關閉後釋放 Dialog，但保留 Manager/Runner 及
 terminal/reconciliation。Selector 與 Manager 互斥，persisted selected ID 由 confirmed
 Binding 保護，失效 context 使用 `None` 禁止刪除。Library Save 不保存 Binding，
-不直接更新 Controller；App 自行 Load 後仍須明確 Adoption。Alias/Cleanup editor、
-Initialize、Legacy Import、Mode/Path Switching 均未加入。
+不直接更新 Controller；App 自行 Load 後仍須明確 Adoption。Shared Alias/Cleanup
+editor 已在相同 Manager 內提供；Initialize、Legacy Import、Mode/Path Switching 未加入。
 詳細 Application seam 與 UI policy 見 [naming-application.md](naming-application.md)。
