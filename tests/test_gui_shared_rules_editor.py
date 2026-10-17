@@ -5,8 +5,8 @@ import gc
 import weakref
 
 import pytest
-from PySide6.QtCore import QTimer
-from PySide6.QtTest import QSignalSpy
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QMessageBox
 from shiboken6 import delete, isValid
 
@@ -595,3 +595,134 @@ def test_actions_recovery_skips_destroyed_qobjects(qapp, tmp_path, destroy_owner
         delete(dialog)
     assert all(not isValid(control) for control in controls)
     runner.calls.clear()
+
+
+def test_feedback_add_click_explains_empty_add_mode(editor):
+    host, dialog, runner, _ = editor
+    before = host.session.state
+    QTest.mouseClick(dialog.add_button, Qt.MouseButton.LeftButton)
+    assert dialog._adding and dialog._selected_id is None
+    assert dialog.name_edit.text() == dialog.template_edit.text() == ""
+    assert dialog.name_edit.hasFocus()
+    assert dialog.name_edit.placeholderText() and "{title}" in dialog.template_edit.placeholderText()
+    assert "正在新增自訂範本" in dialog.draft_label.text() and dialog.draft_label.isVisible()
+    assert not dialog.apply_button.isEnabled() and not dialog.save_button.isEnabled()
+    assert host.session.state is before and len(runner.calls) == 1
+    dialog.name_edit.setText("New format")
+    dialog.template_edit.setText("【{artist}】 {title}")
+    add_alias(dialog)
+    checkpoint = dialog._close_form_checkpoint()
+    dialog.tabs.setCurrentIndex(1)
+    dialog.tabs.setCurrentIndex(2)
+    dialog.tabs.setCurrentIndex(0)
+    assert dialog._close_form_checkpoint() == checkpoint and dialog.form_dirty
+    assert dialog.name_edit.text() == "New format" and dialog.template_edit.text() == "【{artist}】 {title}"
+
+
+def conflict_feedback(dialog):
+    add_alias(dialog, "GUI Conflict Artist", "Artist One")
+    add_alias(dialog, "GUI Conflict Artist", "Artist Two")
+    dialog.tabs.setCurrentIndex(1)
+    QTest.mouseClick(dialog.save_button, Qt.MouseButton.LeftButton)
+
+
+def test_feedback_conflict_visible_refresh_preserves_atomic_rejection(editor):
+    host, dialog, runner, loaded = editor
+    add_cleanup(dialog)
+    before, calls = host.session.state, len(runner.calls)
+    conflict_feedback(dialog)
+    message, tooltip = dialog.status_label.text(), dialog.status_label.toolTip()
+    assert "來源名稱衝突" in message and "第 2 列" in message
+    assert "duplicate_source" in tooltip and dialog.status_label.isVisible()
+    for _ in range(2):
+        dialog.refresh()
+        assert dialog.status_label.text() == message and dialog.status_label.toolTip() == tooltip
+    assert host.session.state is before and len(runner.calls) == calls
+    assert host.session.state.library is loaded and host.session.state.library_draft is None
+    assert dialog.form_dirty and dialog.save_button.isEnabled()
+
+
+@pytest.mark.parametrize("finish", ["apply", "save"])
+def test_feedback_corrected_input_and_success_clear_old_diagnostics(editor, finish):
+    host, dialog, runner, loaded = editor
+    add_cleanup(dialog)
+    conflict_feedback(dialog)
+    dialog.alias_editor.table.item(1, 0).setText("GUI Fixed Artist")
+    assert "invalid_artist_aliases" not in dialog.status_label.text()
+    assert dialog.status_label.toolTip() == ""
+    if finish == "apply":
+        assert dialog.apply_form()
+        assert len(runner.calls) == 1
+    else:
+        dialog.save_button.click()
+        assert runner.calls[-1][0].expected is loaded.token
+        committed = finish_save(host, runner)
+        assert committed.library.artist_aliases[1].source == "GUI Fixed Artist"
+        assert committed.library.title_cleanup_rules == (prefix(" Intro "),)
+        assert "未套用至 Controller" in dialog.status_label.text()
+    dialog.refresh()
+    assert "invalid_artist_aliases" not in dialog.status_label.text() and dialog.status_label.toolTip() == ""
+
+
+@pytest.mark.parametrize("code", [None, "permission_denied"])
+def test_feedback_new_host_result_supersedes_form_error(editor, code):
+    host, dialog, runner, loaded = editor
+    conflict_feedback(dialog)
+    host.reload()  # formal Host IO, not a feedback-triggered operation
+    assert "invalid_artist_aliases" not in dialog.status_label.text() and dialog.status_label.toolTip() == ""
+    if code is None:
+        runner.finish(observed(loaded.token.path, replace(loaded.library, revision=1)))
+    else:
+        runner.finish(code=code)
+    assert "invalid_artist_aliases" not in dialog.status_label.text()
+    if code is not None:
+        assert "duplicate_source" not in dialog.status_label.toolTip()
+
+
+@pytest.mark.parametrize("code,outcome", [("stale_save", Outcome.NOT_COMMITTED),
+                                         ("commit_outcome_unknown", Outcome.UNKNOWN)])
+def test_feedback_store_failure_not_masked_after_correcting_form(editor, code, outcome):
+    host, dialog, runner, _ = editor
+    conflict_feedback(dialog)
+    dialog.alias_editor.table.item(1, 0).setText("Fixed")
+    dialog.save()
+    runner.finish(code=code, outcome=outcome)
+    dialog.refresh()
+    assert code in dialog.status_label.text() and "duplicate_source" not in dialog.status_label.toolTip()
+    assert host.session.state.reconciliations and not dialog.save_button.isEnabled()
+    calls = len(runner.calls)
+    dialog.save()
+    assert len(runner.calls) == calls
+
+
+def test_feedback_clean_reload_and_selection_do_not_resurrect_old_error(editor):
+    host, dialog, runner, loaded = editor
+    conflict_feedback(dialog)
+    dialog.use_loaded_library()
+    assert not dialog.form_dirty and dialog.status_label.toolTip() == ""
+    dialog.reload()
+    runner.finish(loaded)
+    assert dialog.status_label.toolTip() == "" and "invalid_artist_aliases" not in dialog.status_label.text()
+    select(dialog, "custom.one")
+    assert dialog.status_label.toolTip() == ""
+
+
+@pytest.mark.parametrize("kind", ["self_alias", "invalid_template", "runtime"])
+def test_feedback_fallback_and_exception_paths_remain_usable(editor, monkeypatch, kind):
+    host, dialog, runner, _ = editor
+    if kind == "self_alias":
+        add_alias(dialog, "Same", "Same")
+        expected = "invalid_artist_aliases"
+    elif kind == "invalid_template":
+        dialog.template_edit.setText("{not_a_field}")
+        expected = "invalid_template"
+    else:
+        add_alias(dialog)
+        def fail(**kwargs):
+            raise RuntimeError("controlled failure")
+        monkeypatch.setattr(host, "update_forms", fail)
+        expected = "unexpected_error"
+    before = host.session.state
+    dialog.save()
+    assert expected in dialog.status_label.text()
+    assert host.session.state is before and len(runner.calls) == 1

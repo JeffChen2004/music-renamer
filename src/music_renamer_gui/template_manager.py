@@ -400,11 +400,14 @@ class TemplateManagerDialog(QDialog):
         self._applying = False
         self._rules_base = ((), ())
         self._rules_token = None
+        self._validation_feedback = None
         self.setWindowTitle("管理檔名範本")
         self.resize(900, 600)
         self.list = QListWidget()
         self.name_edit = QLineEdit()
         self.template_edit = QLineEdit()
+        self.name_edit.setPlaceholderText("輸入自訂範本名稱")
+        self.template_edit.setPlaceholderText("輸入檔名格式，例如：【{artist}】 {title}")
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
         self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -470,6 +473,9 @@ class TemplateManagerDialog(QDialog):
 
     def _form_edited(self, *args):
         self._form_generation += 1
+        if self._validation_feedback is not None:
+            self._validation_feedback = None
+            self._render_status()
         self._update_actions()
 
     def _close_form_checkpoint(self):
@@ -532,15 +538,34 @@ class TemplateManagerDialog(QDialog):
 
     def _error(self, error):
         code = getattr(error, "code", "unexpected_error")
-        self.status_label.setText(f"{code}: {_MESSAGES.get(code, str(error))}")
         issues = getattr(error, "issues", ())
+        message = _MESSAGES.get(code, str(error))
+        if isinstance(error, NamingLibraryError) and error.field == "artist_aliases":
+            for issue in issues:
+                if getattr(issue, "code", None) == "duplicate_source":
+                    index = getattr(issue, "rule_index", None)
+                    row = f"第 {index + 1} 列的" if type(index) is int and index >= 0 else ""
+                    message = f"藝人別名來源名稱衝突：{row}來源已對應到不同目標，請修改來源或目標。"
+                    break
+        self.status_label.setText(f"{code}: {message}")
         self.status_label.setToolTip(str(error) + "\n" + "\n".join(str(x) for x in issues))
+
+    def _feedback_source(self):
+        return (self._form_generation, self._selected_id, self._adding,
+                self.name_edit.text(), self.template_edit.text(), self._form_base,
+                self.alias_editor.rules, self.cleanup_editor.rules, self._rules_base,
+                self._current_form_token())
 
     def _run(self, action):
         try:
             return action()
         except (NamingLibraryError, NamingSessionError, RuntimeError, ValueError, TypeError) as error:
             self._error(error)
+            # Keep only presentation data, not an exception traceback retaining this view.
+            self._validation_feedback = ((self._feedback_source(), self.host.session.state,
+                                          self.host.last_result, self.status_label.text(),
+                                          self.status_label.toolTip())
+                                         if isinstance(error, NamingLibraryError) else None)
             self._update_actions()
             return None
 
@@ -638,13 +663,26 @@ class TemplateManagerDialog(QDialog):
                 index = self.replacement_combo.findData(replacement)
                 self.replacement_combo.setCurrentIndex(max(index, 0))
         self._refreshing = False
+        self._render_status()
+        self._update_actions()
+
+    def _render_status(self):
+        """Present diagnostics only for their original inputs and Host observation."""
         state = self.host.session.state
         result = self.host.last_result
+        feedback = self._validation_feedback
+        if feedback is not None and (feedback[0] != self._feedback_source()
+                or feedback[1] is not state or feedback[2] is not result):
+            self._validation_feedback = feedback = None
+        self.status_label.setToolTip("")
         if self.host.delivery_failure is not None:
             self.status_label.setText("delivery_failure: 結果交付失敗；不能重新提交保存。")
             self.status_label.setToolTip(self.host.delivery_failure)
         elif state.pending is not None:
             self.status_label.setText("背景操作中；取消請求不代表已停止或未提交。")
+        elif feedback is not None:
+            self.status_label.setText(feedback[3])
+            self.status_label.setToolTip(feedback[4])
         elif result is not None and result.failure is not None:
             self._error(result.failure)
         elif state.reconciliations:
@@ -663,7 +701,6 @@ class TemplateManagerDialog(QDialog):
         else:
             self.status_label.setText("尚未讀取 Library。" if state.library is None else
                                       "Library 已讀取；表單修改不會自動保存。")
-        self._update_actions()
 
     def _update_actions(self):
         state = self.host.session.state
@@ -673,8 +710,10 @@ class TemplateManagerDialog(QDialog):
         self.alias_editor.setEnabled(editable)
         self.cleanup_editor.setEnabled(editable)
         revision = state.library.token.revision if isinstance(state.library, LoadedNamingLibrary) else "—"
+        form_status = ("正在新增自訂範本：請填寫名稱與檔名格式" if self._adding else
+                       '未套用' if self.form_dirty else '無修改')
         self.draft_label.setText(
-            f"已讀取 revision：{revision} · 表單：{'未套用' if self.form_dirty else '無修改'} · "
+            f"已讀取 revision：{revision} · 表單：{form_status} · "
             f"Library 草稿：{'未保存' if self.host.dirty else '無修改'}")
         builtin = self._selected_id is not None and self._selected_id.startswith("builtin.")
         form_editable = editable and (self._adding or self._selected_id is not None)

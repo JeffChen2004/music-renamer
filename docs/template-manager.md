@@ -106,6 +106,14 @@ rows；同時只允許一筆未套用 Template。Apply 與 dirty Save 將所有�
 `update_forms()`；Template 或任一 Rules 無效時，不更新 Session、不發中間通知、
 不呼叫 Save。全部有效後單次更新 draft；Save 才進行正式背景 CAS。
 
+「新增」會清空名稱/格式並聚焦名稱，顯示「正在新增自訂範本」及欄位 placeholder；
+不建立空 Template 或變更 Session。空白表單的 Apply/Save availability 政策不變。
+Alias 的 duplicate_source issue 以正式 field/code/rule_index 顯示中文衝突原因與
+1-based 列號，其他 errors 保留 fallback 與技術 tooltip，不新增 validator。
+本地 validation feedback 綁定 form generation/內容/來源 token 及 Session/result
+identity；普通 refresh 保留同一份輸入的診斷，編輯、來源變更或新操作結果使其失效。
+成功 Apply/Save 後不殘留舊 validation tooltip；不保留 exception traceback。
+
 表單保留原來源 token 與 Rules baseline；Reload 不讓過時 working rows 直接取得新
 token。Clean Reload 同步乾淨表單；dirty rows/draft 保留，必須明確採用已讀取結果，
 不得 silent rebase。Stale/UNKNOWN 仍先 reconciliation read，再明確處理草稿。
