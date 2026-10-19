@@ -12,7 +12,7 @@ from weakref import ref
 from PySide6.QtCore import QObject, QTimer, Signal
 from shiboken6 import isValid
 
-from music_renamer_core.naming_library_store import LoadedNamingLibrary
+from music_renamer_core.naming_library_store import LibraryToken, LoadedNamingLibrary
 from .controller import (
     ApplicationController, BusyTask, NamingConfigurationSnapshot, NamingReadiness,
 )
@@ -48,6 +48,7 @@ class _SelectionIntent:
     committed_save: StoreResult | None = None
     failure: StoreFailure | None = None
     manager_notice: ManagerTerminalNotice | None = None
+    manager_checkpoint: tuple[StoreResult, LibraryToken] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,13 +326,18 @@ class NamingApplicationHost(QObject):
             raise NamingSessionError("manager_context_obsolete")
         if notice.operation is not Operation.SAVE or not notice.confirmed_committed:
             raise NamingSessionError("manager_commit_required")
+        manager_state = manager.session.state
+        if (not manager.terminal_owner_available or manager_state.reconciliations
+                or not isinstance(manager_state.library, LoadedNamingLibrary)):
+            raise NamingSessionError("manager_observation_required")
+        checkpoint = (manager_state.outcomes[-1], manager_state.library.token)
         self._reviewed_operations.add(notice.operation_id)
         self._begin_selection(source.binding.binding.selected_template_id, source.path,
                               SelectionPhase.RELOADING_LIBRARY, review_only=True)
         # Advance only for the gate transition this method itself owns, never for
         # an external/newer generation observed by a late callback.
         self._manager_source = replace(source, generation=self.controller.naming_generation)
-        self._selection = replace(self._selection, manager_notice=notice)
+        self._selection = replace(self._selection, manager_notice=notice, manager_checkpoint=checkpoint)
         self._dispatch_selection(self.session.load_library)
         return self._selection.identity
 
@@ -369,7 +375,22 @@ class NamingApplicationHost(QObject):
         manager = source.manager() if source is not None else None
         if (manager is None or not isValid(manager)
                 or source.owner_id != intent.manager_notice.owner_id
-                or manager.session.state.pending is not None or manager.session.state.reconciliations):
+                or not manager.terminal_owner_available or manager.session.state.reconciliations
+                or intent.manager_checkpoint is None):
+            return False
+        anchor, token = intent.manager_checkpoint
+        history = manager.session.state.outcomes
+        position = next((index for index, result in enumerate(history) if result is anchor), None)
+        # Fail closed if bounded history no longer proves the observation lineage.
+        # Equal-token reloads are harmless; A -> B -> A must not resurrect A's review.
+        if position is None:
+            return False
+        if any(result.request.resource is Resource.LIBRARY
+               and result.request.operation is Operation.LOAD
+               and result.request.path == intent.library_path
+               and (not isinstance(result.observation, LoadedNamingLibrary)
+                    or result.observation.token != token)
+               for result in history[position + 1:]):
             return False
         commits = tuple(notice for notice in manager.terminal_notices
                         if notice.operation is Operation.SAVE and notice.confirmed_committed
@@ -540,8 +561,9 @@ class NamingApplicationHost(QObject):
         """Explicitly adopt reviewed current values, not proof of an unknown Save."""
         if type(discard_working_text) is not bool:
             raise TypeError("Expected explicit discard consent")
+        controller, session = self.controller, self.session
         self._selection_idle(allow_dirty=discard_working_text)
-        intent, state = self._selection, self.session.state
+        intent, state, result = self._selection, session.state, self.last_result
         if (intent is None or intent.identity != intent_id or not self._intent_current()
                 or intent.phase is not SelectionPhase.REVIEW_READY
                 or self.last_result is None
@@ -549,12 +571,27 @@ class NamingApplicationHost(QObject):
                 or self.last_result.request.draft_generation != state.draft_generation):
             raise NamingSessionError("selection_review_required")
         snapshot = self._selection_snapshot()
-        if not self._manager_review_current(intent):
+        # _intent_current() invokes external ownership code. It may have closed
+        # this Host or replaced its sources while returning True. From here to
+        # activation, only callback-free local checks/validation are permitted.
+        if (not isValid(self) or self.controller is not controller or self.session is not session
+                or self._closing or self._close_reservation is not None or self._admitting
+                or self._selection is not intent or session.state is not state
+                or self.last_result is not result or state.pending is not None
+                or intent.generation != controller.naming_generation
+                or intent.revision != controller.input_revision
+                or controller.busy_task is not BusyTask.NONE
+                or result is None or not state.outcomes or state.outcomes[-1] is not result
+                or result.request.operation is not Operation.LOAD
+                or result.request.resource is not Resource.LIBRARY
+                or result.request.path != intent.library_path
+                or result.observation is not state.library
+                or not self._manager_review_current(intent)):
             raise NamingSessionError("selection_review_required")
         for requirement in state.reconciliations:
             if requirement.observed != state.binding:
                 raise NamingSessionError("reload_required")
-        self.controller.apply_naming_configuration(snapshot)
+        controller.apply_naming_configuration(snapshot)
         for requirement in state.reconciliations:
             self.session.acknowledge_reconciliation(requirement.result.request.operation_id)
         self.session.discard_draft(Resource.BINDING)

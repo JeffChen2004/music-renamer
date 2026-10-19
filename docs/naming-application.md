@@ -51,9 +51,10 @@ remain authoritative for Scan, preflight and execution; Undo eligibility and
 real terminal media outcomes retain their existing contracts.
 
 Shared / loading / blocked states disable local Alias/Cleanup editors, and their
-direct handlers also reject editing. Shared rules are read-only in this slice.
+direct handlers also reject editing. Shared rules are edited in the Manager,
+not through these app-local editors.
 Format Editor remains session working text. Shared Template Selector is wired
-as described below; no Template Manager entry exists.
+as described below, together with the Template Manager entry.
 
 Main Window keeps naming close owners separately from media busy state. Pending
 naming operations request cancellation and reject immediate close; the event
@@ -220,12 +221,13 @@ or implicit fallback. This slice displays blocked recovery requirements but adds
 no general Binding recovery button; Library reviews originating from Manager Save
 have an explicit adoption button, described below.
 Preview/preflight invalidation, Undo preservation and pending close remain owned
-by the existing Controller/Host contracts. Shared Alias/Cleanup stay read-only.
+by the existing Controller/Host contracts. Shared Alias/Cleanup use the Manager
+draft/Save/Review/Adoption workflow, not the local editors.
 
 ## Deferred boundaries
 
 General Binding recovery UI remains deferred.
-Shared Alias/Cleanup editing is Slice 4. Legacy import, initialization, mode and
+Shared Alias/Cleanup editing is provided by the Manager. Legacy import, initialization, mode and
 Library path switching are Slice 5. Existing Core, Stores, Binding schema, local
 settings v3 and media mutation semantics are unchanged.
 
@@ -272,6 +274,29 @@ while the same owned review Gate is closed. Only this Host's deliberate Gate
 transition advances its registration checkpoint; late callbacks never recapture
 an externally changed generation. An expired bounded Manager history requires
 fresh source review rather than trusting an unverifiable notice.
+
+### Manager observation freshness — Slice 4C
+
+Each Manager-originated review captures the Manager's confirmed Library token
+and one accepted terminal-result identity as a checkpoint before dispatch. It
+does not capture a Manager draft or require Manager/Application tokens to match:
+an Application-owned LOAD may legitimately observe a newer external version.
+
+Eligibility checks the existing bounded Session outcome history from that
+checkpoint. A later Library LOAD with a different full token (path/revision/raw
+bytes hash), Missing result or failed read invalidates the old review. Equal-token
+Reload is allowed; revision alone is not sufficient. An intervening A -> B -> A
+cannot resurrect the original review. Missing history fails closed, as do pending,
+sealed/closing or unresolved Manager operations. No watcher or second history is
+introduced. A fresh explicit Application-owned source review is required before
+adoption can continue; no stale/UNKNOWN Save is replayed, merged or rebased.
+
+Adoption rechecks local owner/Session identity, closing/reservation/pending state,
+intent and accepted LOAD identity, observation, generations and Manager freshness
+after the last external ownership callback. This final admission check performs
+no callbacks, notifications, Store IO or event processing before atomic Controller
+activation. A Close accepted inside an ownership callback rejects the old
+adoption; a vetoed coordinated Close does not permanently disable valid adoption.
 
 ### Multi-owner close protocol
 
@@ -357,7 +382,7 @@ checkpoints, so a completed/cancelled intervening attempt invalidates old checks
 This is not permanent Host closing. After the original confirmation finishes,
 Window exit starts again from fresh observations and unresolved consent.
 
-General blocked-source recovery, shared Alias/Cleanup editing, initialization,
+General blocked-source recovery, initialization,
 legacy import, mode and path switching are not added. Restart may be needed to
 re-establish a source after blocked Manager outcomes. No settings/schema, Core,
 media execution or package version changes are part of this integration.
