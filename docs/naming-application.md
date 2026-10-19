@@ -59,8 +59,9 @@ as described below, together with the Template Manager entry.
 Main Window keeps naming close owners separately from media busy state. Pending
 naming operations request cancellation and reject immediate close; the event
 loop stays alive until terminal delivery, after which the user may close again.
-Close does not call waitForDone or terminate a thread. Future Manager owners can
-join this list, but must provide their own draft / reconciliation close policy.
+Close does not call waitForDone or terminate a thread. The current Manager Host
+and live Dialog participate in the multi-owner close protocol described below,
+including their aggregate form/draft and reconciliation close policy.
 
 Runner callback failure is recoverable by re-delivering its retained terminal
 result, never repeating Store IO. An owner-thread timer checks that delivery

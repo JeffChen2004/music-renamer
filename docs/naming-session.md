@@ -2,8 +2,10 @@
 
 Phase 3 Slice 2 最初提供獨立的 `naming_session.py` 與 `naming_store_runner.py`。
 Slice 3B-2 已透過 [Application Host](naming-application.md) 接入 application startup、
-Controller 與 Main Window；Template Manager 入口仍待 Slice 3B-3 接線。Import／建立
-session／runner 本身不讀寫設定、不建立 APPDATA、不啟用 shared mode。
+Controller 與 Main Window；Template Manager 入口亦已接線，三分頁共用的 Library draft
+經 Manager Save → Application-owned Review → explicit Adoption，詳見
+[Template Manager](template-manager.md)。Import／建立 session／runner 本身不讀寫設定、
+不建立 APPDATA、不啟用 shared mode。
 
 權威持久化契約仍是 [Library](naming-library.md)、
 [Library Store](naming-library-store.md) 與 [Binding](naming-binding.md)。
@@ -115,7 +117,8 @@ interrupt API，只能 dispatch 前／讀完後檢查；`cancelled_read` 不聲�
 reconciliation state 仍保留。Slice 2 提供的是 nonblocking policy API；Slice 3B-2
 已透過 Application Host 接入正式 Main Window closeEvent 的 pending close guard，
 詳見 [Naming Application](naming-application.md)。Template Manager 的 Main Window
-入口接線仍留待 Slice 3B-3。沒有 thread terminate 或 main-thread waitForDone。
+入口與 multi-owner close 已接線；live Dialog 的跨頁 dirty/checkpoint 亦參與核對。
+沒有 thread terminate 或 main-thread waitForDone。
 
 ## Verification / future boundary
 
@@ -125,6 +128,7 @@ callbacks、draft/base preservation、cancel/close harness、partial completion�
 NTFS directory；故障注入不替換實際 publication/locking。既有 multiprocess Store
 tests 仍是原生跨程序 locking/CAS regression authority。
 
-目前不觸發 Scan/Rename/Undo、不增加 media BusyTask、不變更 revision/Preview/Undo
-slot。未來 activation 必須另行授權：完整配置驗證、主執行緒一次套用、失效舊 plan、
-重新 Scan，並保留既有 Undo safety；本 Slice 不新增 Controller activation API。
+Session/Runner 本層不觸發 Scan/Rename/Undo、不增加 media BusyTask、不直接變更
+Controller revision/Preview/Undo slot。上層 Application Host 已提供 confirmed-source
+Review 與 explicit Adoption：完整配置驗證後主執行緒一次套用、失效舊 plan/preflight、
+保留合法 Undo，後續新 Scan 仍走 readiness gate；不將 Library Save 自動視為 activation。
