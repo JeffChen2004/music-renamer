@@ -12,7 +12,8 @@ from weakref import ref
 from PySide6.QtCore import QObject, QTimer, Signal
 from shiboken6 import isValid
 
-from music_renamer_core.naming_library_store import LibraryToken, LoadedNamingLibrary
+from music_renamer_core.naming_library import TemplateDefinition
+from music_renamer_core.naming_library_store import LibraryToken, LoadedNamingLibrary, NamingLibraryStore
 from .controller import (
     ApplicationController, BusyTask, NamingConfigurationSnapshot, NamingReadiness,
 )
@@ -76,6 +77,44 @@ class SelectionObservation:
     unresolved: tuple[Reconciliation, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _CandidateIntent:
+    identity: UUID
+    owner_id: UUID
+    session_id: int
+    controller_id: int
+    binding: LoadedNamingBinding | MissingNamingBinding
+    binding_generation: int
+    draft_generation: int
+    revision: int
+    generation: int
+    path: Path
+    phase: str = "waiting"
+    request: StoreRequest | None = None
+    result: StoreResult | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateLibraryPreview:
+    """Read-only point-in-time projection, never an activation/selection grant.
+
+    Ask the Host again before using it; retained projections are not live leases.
+    No Template ID is implicitly selected, including the Library default.
+    """
+    intent_id: UUID
+    owner_id: UUID
+    session_id: int
+    binding: LoadedNamingBinding | MissingNamingBinding
+    path: Path
+    phase: str
+    operation_id: UUID | None
+    result: StoreResult | None
+    loaded: LoadedNamingLibrary | None
+    templates: tuple[TemplateDefinition, ...]
+    failure: StoreFailure | None
+    eligible: bool
+
+
 class _StartupRunner:
     def __init__(self, host):
         self.host = ref(host)
@@ -85,6 +124,11 @@ class _StartupRunner:
         if host is None:
             raise NamingSessionError("owner_unavailable")
         host._request = request
+        if host._candidate_dispatching:
+            host._candidate = replace(host._candidate, request=request, phase="loading",
+                                     draft_generation=request.draft_generation)
+            host._candidate_request = request
+            host._candidate_request_id = host._candidate.identity
         host._request_intent = host._selection.identity if host._selection else None
         if host._selection is None:
             host._controller_generation = host.controller.naming_generation
@@ -95,8 +139,8 @@ class NamingApplicationHost(QObject):
     """Keep this owner and its window alive until terminal delivery.
 
     Construction performs no IO. start() dispatches only Binding/Library LOADs.
-    Selection writes require an explicit Host API call; no production UI calls it.
-    The Session's Binding draft is only a resource cursor, never activation data.
+    Selection writes require an explicit Host API call. Binding drafts/candidate
+    read cursors are never persisted observations or activation data.
     """
 
     changed = Signal()
@@ -119,6 +163,11 @@ class NamingApplicationHost(QObject):
         self._admitting = False
         self._cancelled_admission = None
         self._started = False
+        self._startup_completed = False
+        self._candidate = None
+        self._candidate_request = None
+        self._candidate_request_id = None
+        self._candidate_dispatching = False
         self._closing = False
         self._close_reservation = None
         self.last_result = None
@@ -155,6 +204,9 @@ class NamingApplicationHost(QObject):
         if self.session.state.pending is None and self.session.state.outcomes:
             result = self.session.state.outcomes[-1]
             if result.request == self._request and result != self.last_result:
+                if result.request == self._candidate_request:
+                    self._finish_candidate_result(result, self.session.state.cancellation_requested)
+                    return
                 if self._selection is not None:
                     self.last_result = result
                     self._request = None
@@ -168,6 +220,12 @@ class NamingApplicationHost(QObject):
         state = self.session.state
         if state.pending != result.request or result.request != self._request:
             return False
+        if result.request == self._candidate_request:
+            cancelled = state.cancellation_requested
+            if not self.session.accept_result(result):
+                return False
+            self._finish_candidate_result(result, cancelled)
+            return True
         request = result.request
         selection = self._selection
         if selection is not None and self._request_intent != selection.identity:
@@ -204,6 +262,7 @@ class NamingApplicationHost(QObject):
                     and binding.binding.mode is NamingMode.LEGACY_LOCAL
                 ):
                     self.controller.set_naming_readiness(NamingReadiness.LEGACY_READY)
+                    self._startup_completed = True
                     self._recovery_timer.stop()
                 elif isinstance(binding, LoadedNamingBinding):
                     self.session.set_binding_draft(binding.binding)
@@ -256,23 +315,182 @@ class NamingApplicationHost(QObject):
             intent.phase if intent else None, state.pending, intent.failure if intent else None,
             intent.committed_save if intent else None, state.reconciliations)
 
-    def _selection_idle(self, *, allow_dirty=False):
+    def _source_idle(self, *, candidate_pending=False):
+        """Source-neutral lifecycle guards; no Shared configuration requirement."""
         if get_ident() != self._owner_thread:
             raise NamingSessionError("wrong_thread")
+        controller, session, state = self.controller, self.session, self.session.state
+        inputs = (controller.input_revision, controller.naming_generation)
         if self._close_reservation is not None:
             raise NamingSessionError("busy")
         if self._closing or not self._owner_current() or self._closing:
             raise NamingSessionError("owner_unavailable")
-        if self._close_reservation is not None or self._admitting or self.session.state.pending is not None:
+        if (not isValid(self) or self.controller is not controller or self.session is not session
+                or session.state is not state
+                or inputs != (controller.input_revision, controller.naming_generation)):
+            raise NamingSessionError("owner_unavailable")
+        if (self._close_reservation is not None or self._admitting
+                or state.pending is not None and not (
+                    candidate_pending and state.pending == self._candidate_request)):
             raise NamingSessionError("busy")
-        if self.controller.busy_task is not BusyTask.NONE:
+        if controller.busy_task is not BusyTask.NONE:
             raise NamingSessionError("media_busy")
+
+    def _selection_idle(self, *, allow_dirty=False):
+        self._source_idle()
         active = self.controller.naming_configuration
         if active is None:
             raise NamingSessionError("shared_configuration_required")
         if not allow_dirty and self.controller.template_text != active.validated_values()[0]:
             raise NamingSessionError("dirty_working_text")
         return active
+
+    def _candidate_source_current(self, intent):
+        """Callback-free local checks, also used after external ownership code."""
+        state, controller = self.session.state, self.controller
+        return (isValid(self) and get_ident() == self._owner_thread
+            and self._candidate is intent and intent.owner_id == self.owner_id
+            and intent.session_id == id(self.session) and intent.controller_id == id(controller)
+            and not self._closing and self._close_reservation is None
+            and self._startup_completed and controller.naming_configuration is None
+            and controller.naming_readiness is NamingReadiness.LEGACY_READY
+            and controller.busy_task is BusyTask.NONE
+            and intent.revision == controller.input_revision
+            and intent.generation == controller.naming_generation
+            and state.binding is intent.binding
+            and state.binding_generation == intent.binding_generation
+            and state.draft_generation == intent.draft_generation
+            and state.binding_draft is None and state.library_draft is None
+            and not state.reconciliations and intent.phase != "obsolete")
+
+    def request_candidate_preview(self, path: str | Path) -> UUID:
+        """Explicit Legacy/Missing -> candidate LOAD only; never writes/activates.
+
+        One latest replacement may wait for the owned cancelled read's terminal
+        delivery. No concurrent IO or unbounded queue is introduced.
+        """
+        self._source_idle(candidate_pending=True)
+        state, controller = self.session.state, self.controller
+        binding = state.binding
+        if (not self._startup_completed or controller.naming_configuration is not None
+                or controller.naming_readiness is not NamingReadiness.LEGACY_READY
+                or not (isinstance(binding, MissingNamingBinding) or
+                    isinstance(binding, LoadedNamingBinding)
+                    and binding.binding.mode is NamingMode.LEGACY_LOCAL)):
+            raise NamingSessionError("legacy_observation_required")
+        if state.reconciliations:
+            raise NamingSessionError("reconciliation_required")
+        if state.binding_draft is not None or state.library_draft is not None:
+            raise NamingSessionError("draft_present")
+        if not isinstance(path, (str, Path)):
+            raise TypeError("Expected explicit candidate path")
+        admitted = NamingLibraryStore(path).path  # pure official spelling admission
+        intent = _CandidateIntent(uuid4(), self.owner_id, id(self.session), id(controller),
+            binding, state.binding_generation, state.draft_generation,
+            controller.input_revision, controller.naming_generation, admitted)
+        self._candidate = intent
+        if state.pending is not None:
+            self._admitting = True
+            try:
+                self.session.cancel()  # retain the old request's terminal ownership
+                self.changed.emit()
+            finally:
+                self._admitting = False
+        else:
+            self._dispatch_candidate()
+        return intent.identity
+
+    def _dispatch_candidate(self):
+        intent = self._candidate
+        previous_admission = self._admitting
+        self._admitting = True
+        try:
+            self.changed.emit()
+            current = self._owner_current()
+            if (not current or not self._candidate_source_current(intent)
+                    or self.session.state.pending is not None
+                    or self._cancelled_admission == intent.identity):
+                if self._candidate is intent:
+                    self._candidate = replace(intent, phase="obsolete")
+                return
+            self._candidate_dispatching = True
+            self._recovery_timer.start()
+            self.session.load_library_candidate(intent.path)
+            self._submission_terminal()
+        except Exception:
+            # Ambiguous submission retains Session/Runner ownership. The normal
+            # delivery recovery still processes that request, without retrying IO.
+            if self.session.state.pending is not None:
+                self.session.cancel()
+            else:
+                if self._candidate is not None:
+                    self._candidate = replace(self._candidate, phase="obsolete")
+            raise
+        finally:
+            self._candidate_dispatching = False
+            self._admitting = previous_admission
+            if self._cancelled_admission == intent.identity:
+                self._cancelled_admission = None
+            if isValid(self) and self.session.state.pending is None:
+                self._recovery_timer.stop()
+            if isValid(self):
+                self.changed.emit()
+
+    def _finish_candidate_result(self, result, cancelled):
+        request_id = self._candidate_request_id
+        self.last_result = result
+        self._request = self._candidate_request = self._candidate_request_id = None
+        self.delivery_failure = None
+        self._recovery_timer.stop()
+        intent = self._candidate
+        if intent is not None and intent.identity == request_id:
+            try:
+                current = self._owner_current()
+            except Exception:
+                # Keep real terminal evidence even if ownership validation raises.
+                if self._candidate is intent:
+                    self._candidate = replace(intent, result=result, phase="obsolete")
+                raise
+            # The external callback may replace intent/owner or accept Close.
+            valid = (current and self._candidate_source_current(intent)
+                     and not cancelled and result.request == intent.request)
+            if self._candidate is intent:
+                self._candidate = replace(intent, result=result,
+                    phase=("failed" if result.failure else "ready") if valid else "obsolete")
+        elif intent is not None and intent.phase == "waiting":
+            # The old outcome is retained above. Only the latest explicit intent
+            # may dispatch, using its ORIGINAL controller/binding checkpoint.
+            self._dispatch_candidate()
+        self.changed.emit()
+
+    def cancel_candidate_preview(self) -> None:
+        if get_ident() != self._owner_thread:
+            raise NamingSessionError("wrong_thread")
+        if self._candidate is not None:
+            self._candidate = replace(self._candidate, phase="obsolete")
+        if self._candidate_request is not None:
+            self.session.cancel()
+
+    @property
+    def candidate_preview(self) -> CandidateLibraryPreview | None:
+        intent = self._candidate
+        if intent is None:
+            return None
+        current = get_ident() == self._owner_thread and isValid(self) and self._owner_current()
+        result = intent.result
+        value = result.observation if result is not None else None
+        loaded = value if isinstance(value, LoadedNamingLibrary) else None
+        state = self.session.state
+        eligible = bool(current and self._candidate_source_current(intent)
+            and not self._admitting and state.pending is None and intent.phase == "ready"
+            and result is not None and state.outcomes and state.outcomes[-1] is result
+            and result.request == intent.request and result.observation is state.library
+            and state.library_path == intent.path and loaded is not None)
+        return CandidateLibraryPreview(intent.identity, intent.owner_id, intent.session_id,
+            intent.binding, intent.path, intent.phase,
+            intent.request.operation_id if intent.request else None, result, loaded,
+            loaded.library.available_templates if loaded else (),
+            result.failure if result else None, eligible)
 
     def register_template_manager(self, manager: TemplateManagerHost) -> None:
         """Explicit current-source link, no IO, signal connection or activation.
@@ -641,6 +859,8 @@ class NamingApplicationHost(QObject):
             raise NamingSessionError("wrong_thread")
         if self._admitting and self._selection is not None:
             self._cancelled_admission = self._selection.identity
+        elif self._admitting and self._candidate is not None:
+            self._cancelled_admission = self._candidate.identity
 
     def close_preflight(self):
         """Read-only checkpoint; its ownership predicate may synchronously reenter."""
@@ -658,7 +878,7 @@ class NamingApplicationHost(QObject):
             media_busy=self.controller.busy_task is not BusyTask.NONE)
 
     def _close_checkpoint(self, current):
-        return (self.session.state, self._closing, self._admitting, self._selection,
+        return (self.session.state, self._closing, self._admitting, self._selection, self._candidate,
                 self.controller.naming_generation, self.controller.input_revision,
                 self.controller.busy_task, current)
 

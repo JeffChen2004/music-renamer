@@ -228,8 +228,10 @@ draft/Save/Review/Adoption workflow, not the local editors.
 ## Deferred boundaries
 
 General Binding recovery UI remains deferred.
-Shared Alias/Cleanup editing is provided by the Manager. Legacy import, initialization, mode and
-Library path switching are Slice 5. Existing Core, Stores, Binding schema, local
+Shared Alias/Cleanup editing is provided by the Manager. Shared-first initialization
+and connection remain future work beyond the read-only Slice 5A seam below; a
+Legacy import wizard and full bidirectional mode switching are not planned in this
+scope. Existing Core, Stores, Binding schema, local
 settings v3 and media mutation semantics are unchanged.
 
 ## Template Manager integration foundation — 3B-3B2a
@@ -384,6 +386,70 @@ This is not permanent Host closing. After the original confirmation finishes,
 Window exit starts again from fresh observations and unresolved consent.
 
 General blocked-source recovery, initialization,
-legacy import, mode and path switching are not added. Restart may be needed to
+mode and path switching are not added by that integration. Restart may be needed to
 re-establish a source after blocked Manager outcomes. No settings/schema, Core,
 media execution or package version changes are part of this integration.
+
+## Shared-first read-only candidate Preview — Slice 5A
+
+`request_candidate_preview(absolute_path) -> UUID` is an explicit Host-only seam,
+not a Main Window action or a mode switch. It requires completed Legacy startup
+with a confirmed Missing Binding or loaded `legacy_local` Binding, media idle,
+no drafts/reconciliation, and current owner/Controller/Session identity. Shared
+startup failures and repair are deliberately deferred. Existing Shared Selector
+admission still requires its active Shared configuration.
+
+The Session previously required a Shared Binding draft (and hence a Template ID)
+to choose a Library cursor. `NamingSession.load_library_candidate(path)` is the
+minimal read-only alternative: it requires idle, draft-free, reconciled state and
+a confirmed Missing or `legacy_local` Binding. Confirmed Shared, unavailable or
+not-yet-loaded Binding observations are rejected before cursor/generation mutation
+or submission, even when the Binding draft is empty. Ordinary Shared startup and
+Reload continue to use the unchanged `load_library()` API. The candidate seam
+uses official Store spelling admission, advances the session-wide draft generation,
+clears the old Library observation and dispatches the ordinary Library LOAD.
+It does not change Binding observation/generation or create any draft. Native
+filesystem/path validation and parsing still occur in the original background
+Store Runner; there is no JSON reader or second persistence implementation here.
+
+The Host retains one immutable candidate intent and, at most, one latest waiting
+replacement. It captures Host/Session/Controller identities, the exact Binding
+observation and generation, Session generation, Controller input revision/naming
+generation, admitted path, intent UUID and the submitted request identity. Repeated
+requests (including the same path) create new intent identities, never reuse old
+consent. Superseding a pending candidate requests cancellation but retains the old
+pending request until its real terminal delivery. Only the latest explicit waiting
+candidate can then LOAD, after revalidating its original checkpoint; intermediate
+candidates are not queued. This is not a write retry or automatic activation.
+
+`candidate_preview` returns a frozen `CandidateLibraryPreview` projection: path,
+Binding source, owner/session/intent IDs, operation ID, accepted terminal result,
+confirmed Loaded Library/token, immutable available Template catalog, structured
+failure, phase and current eligibility. There is **no selected Template ID** and
+no default selection. Missing remains a Missing observation; corrupt/unsupported/
+permission/busy errors retain their distinct Store failures and never become an
+empty Library. Eligibility requires the current intent, exact accepted LOAD and
+observation, unchanged source generations/inputs, idle media, no pending work or
+reconciliation, and live unreserved/unclosed ownership. A retained projection is
+a point-in-time report, not a live lease or authority for future writes; clients
+must ask the Host again. External edits not yet observed are not detected.
+
+Admission owns synchronous notifications before dispatch. External ownership
+callbacks are followed by callback-free local identity/lifecycle checks. Accepted
+Close, admission cancellation or a newer input/source suppresses subsequent IO;
+foreign/duplicate results cannot release another request. Owned obsolete results
+still enter Session terminal history and release only their pending ownership,
+but cannot make the candidate eligible. `cancel_candidate_preview()` invalidates
+the intent and requests cancellation of any owned LOAD; it does not detach the
+worker. Close reservations/checkpoints include the candidate, and the existing
+pending-close/lifetime/terminal-delivery contract remains in force. Ownership
+callback exceptions propagate without granting eligibility or erasing an already
+accepted terminal result.
+
+Pure candidate Preview does **not** change Controller configuration, readiness,
+input revision, naming generation, media Preview/preflight, Undo or app-local
+Extraction. In particular it does not close the Legacy naming gate or enable
+`SHARED_READY`. It performs no Binding Save, Library Initialize/Save, selection,
+legacy settings rewrite, Adoption, Scan or media mutation. Explicit Template
+selection, consent, Binding CAS and activation belong to a later slice. No new
+Legacy activation, import wizard, GUI entry or Shared repair is provided here.

@@ -332,6 +332,29 @@ class NamingSession:
     def load_library(self) -> StoreRequest:
         return self._begin(Resource.LIBRARY, Operation.LOAD, self.state.library_path)
 
+    def load_library_candidate(self, path: str | Path) -> StoreRequest:
+        """Explicit read cursor without inventing a Binding/selected Template.
+
+        Idle, draft-free, reconciled Missing/Legacy sessions only. This never
+        creates a draft or changes the Binding. Native admission stays in Store.
+        """
+        self._idle()
+        if self.state.reconciliations:
+            raise NamingSessionError("reconciliation_required")
+        if self.state.binding_draft is not None or self.state.library_draft is not None:
+            raise NamingSessionError("draft_present")
+        binding = self.state.binding
+        if not (isinstance(binding, MissingNamingBinding) or
+                isinstance(binding, LoadedNamingBinding)
+                and binding.binding.mode is NamingMode.LEGACY_LOCAL):
+            raise NamingSessionError("legacy_observation_required")
+        if not isinstance(path, (str, Path)):
+            raise TypeError("Expected explicit candidate path")
+        admitted = _path(path)
+        self._state = replace(self.state, library_path=admitted, library=None,
+                              draft_generation=self.state.draft_generation + 1)
+        return self.load_library()
+
     def load_binding(self) -> StoreRequest:
         return self._begin(Resource.BINDING, Operation.LOAD, self.binding_path)
 
