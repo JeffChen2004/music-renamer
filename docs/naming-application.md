@@ -492,7 +492,7 @@ ownership. Pending writes reject duplicate connection/Preview requests.
 explicit selected ID, phase, persisted Binding observation, accepted COMMITTED
 Save (if any), Review ID/result/current Library, token-change flag, structured
 failure, pending request and unresolved reconciliations. `requires_confirmation`
-is always true: this slice grants no Adoption permission. `review_library` is only
+is true before First Adoption: persistence/review alone grants no Adoption permission. `review_library` is only
 exposed for the current accepted LOAD and unchanged operation/source ownership;
 a retained projection is not a live lease. Any full-token difference from the
 Candidate, even an equal-revision/different-hash edit, sets `token_changed`.
@@ -548,7 +548,71 @@ Although the current session still awaits Adoption, next startup can activate
 Shared automatically. Later/Cancel in a future Adoption UI does not undo Binding.
 There is no cross-file/Controller ACID transaction or automatic rollback.
 
-The existing Shared Selector/review/adoption guards are unchanged. The new
-connection cannot use `adopt_selection_sources()`; first Adoption belongs to
-5B-2. Initialize (5C), production GUI (5D), Shared A→B switching (5E), import,
+The existing Shared Selector/review/adoption guards are unchanged. A first
+connection cannot use `adopt_selection_sources()`; its dedicated Host API is
+described below. Initialize (5C), production GUI (5D), Shared A→B switching (5E), import,
 cross-Library Manager lifecycle and source watching are not provided here.
+
+## First Shared Adoption / restart safety — Slice 5B-2
+
+`adopt_library_connection(review_id, *, confirm_replace_working_configuration: bool)`
+is a Host-only, owner-thread API. It performs no Store IO, saves no settings and
+does not obtain consent for the caller. The caller must explicitly confirm:
+
+> 採用後會替換目前工作中的範本、藝人別名與標題清理；Extraction 保持本機設定。
+> 原本機設定檔不會被修改。Shared Binding 已保存，重新啟動仍可能自動啟用 Shared。
+
+Only a real `bool` is accepted. `False` means Later: no ownership callback,
+activation, readiness change, Review discard or Binding rollback. A still-valid
+Review can be confirmed later. Explicit `cancel_library_connection()` abandons
+the intent instead; it never writes Legacy back to disk. No GUI prompt or entry
+is added here. Existing Shared dirty-working-text admission is not used for this
+full replacement, and the existing Shared-only APIs are not relaxed.
+
+True admission requires the current Host-owned connection, no active Shared
+configuration, a retained accepted Binding SAVE/COMMITTED result and a current
+Application-owned Library LOAD/READ_ONLY Review. The caller must provide that
+Review UUID, not a Candidate/connection/Template ID. Selected ID, canonical paths,
+full Binding token, Library observation identity/token and Store request generations
+must agree. The currently observed Binding must match the original COMMITTED
+observation's token and contents, even if a different hash still names the same
+path/ID. No rebase or retry is offered. UNKNOWN (even with matching reconciliation
+readback), pending work and any unresolved reconciliation reject First Adoption.
+
+Candidate A / Review B is allowed only with B's Review UUID and fresh confirmation;
+equal revision with different raw-byte hash still means a different Library source.
+Every explicit connection Reload creates a new Review UUID, including same-token
+Reload. A→B→A never resurrects the first Review. Latest accepted LOAD identity,
+Session state/generations and Controller revision/generation must still match.
+This checks observed state, not external edits that have not been loaded; there
+is no watcher or atomic transaction with the files during activation.
+
+Admission is reserved before the external ownership predicate. Nested Adoption
+is busy; Close Coordinator veto can cancel the admitted operation without sealing
+the Host. After the last external callback, snapshot construction and final
+eligibility are callback-free. Host/Session/Controller identities, Qt validity,
+closing/reservation/cancellation, intent/Review/result/observations, media idle,
+generations and reconciliation are rechecked before the direct official
+`apply_naming_configuration()` call. Reentrant cancellation, Close, newer inputs,
+Session/Controller replacement or a new Review cannot authorize the old call.
+Failures propagate using the existing exception types; they do not block or
+overwrite a newer Controller, consume a valid Review or fabricate Store results.
+The admission guard is released in `finally`, including exception/destruction
+paths, and only its matching admission-cancellation marker is cleared.
+
+Activation uses the same confirmed Library for Template/Alias/Cleanup and the
+current valid app-local Extraction. Controller validation and atomic application
+remain authoritative: input revision changes once for changed values; source/gate
+changes invalidate naming generation, Preview and Preflight; Undo and in-flight
+snapshots remain intact. Success marks the connection ACTIVATED before releasing
+admission and emitting `changed`. Its projection no longer requires confirmation
+for that active snapshot, and the old First Adoption cannot run again. No Session
+draft/base rewrite or reconciliation acknowledgement occurs. Ordinary Shared
+Selector operations can then use their existing admission contract.
+
+Restart always starts a new Host from the actual persisted Binding. A COMMITTED
+connection may start Shared without a prior in-session Adoption, including after
+Later or abandonment. Missing/corrupt Library or missing selected ID stays BLOCKED,
+with no fallback or default ID. A persisted file matching a previous UNKNOWN may
+also start normally, but cannot prove that previous write's ownership or change
+its historical UNKNOWN outcome; that in-memory history is not persisted.

@@ -647,9 +647,87 @@ class NamingApplicationHost(QObject):
         changed = (result is not None and isinstance(result.observation, LoadedNamingLibrary)
                    and result.observation.token != original.token)
         persisted = state.binding if isinstance(state.binding, (LoadedNamingBinding, MissingNamingBinding)) else None
+        active = self.controller.naming_configuration
+        adopted = (intent.phase is SelectionPhase.ACTIVATED and active is not None
+                   and active.binding is intent.review_binding and result is not None
+                   and active.library is result.observation)
         return ConnectionObservation(intent.identity, intent.library_path, intent.candidate_id,
             intent.phase, persisted, intent.committed_save, intent.review_id, result, reviewed,
-            changed, True, intent.failure, state.pending, state.reconciliations)
+            changed, not adopted, intent.failure, state.pending, state.reconciliations)
+
+    def _connection_review_current(self, intent, review_id, state):
+        """Callback-free first-Adoption authority, not a projection/Preview grant."""
+        if (intent is None or not self._connection_current(intent)
+                or self.session.state is not state or state.pending is not None
+                or state.cancellation_requested or state.reconciliations
+                or self._cancelled_admission == intent.identity
+                or intent.phase is not SelectionPhase.REVIEW_READY or intent.review_id != review_id):
+            return False
+        saved, result, binding = intent.committed_save, intent.review_result, state.binding
+        if (saved is None or saved.outcome is not Outcome.COMMITTED
+                or saved.request.resource is not Resource.BINDING or saved.request.operation is not Operation.SAVE
+                or saved.request.path != self.session.binding_path
+                or not isinstance(saved.observation, LoadedNamingBinding)
+                or not isinstance(binding, LoadedNamingBinding) or binding is not intent.review_binding
+                or binding.token != saved.observation.token or binding.binding != saved.observation.binding
+                or binding.binding.mode is not NamingMode.SHARED
+                or binding.binding.selected_template_id != intent.candidate_id
+                or Path(binding.binding.library_path) != intent.library_path
+                or result is None or self.last_result is not result
+                or not state.outcomes or state.outcomes[-1] is not result
+                or result.outcome is not Outcome.READ_ONLY or result.failure is not None
+                or result.request is not intent.connection_request
+                or result.request.resource is not Resource.LIBRARY or result.request.operation is not Operation.LOAD
+                or result.request.path != intent.library_path
+                or result.request.binding_generation != state.binding_generation
+                or result.request.draft_generation != state.draft_generation
+                or not isinstance(state.library, LoadedNamingLibrary)
+                or result.observation is not state.library or state.library.token.path != intent.library_path
+                or state.library_path != intent.library_path):
+            return False
+        return True
+
+    def adopt_library_connection(self, review_id: UUID, *, confirm_replace_working_configuration: bool) -> None:
+        """Explicitly replace working Template/Alias/Cleanup; no persistence IO.
+
+        False means Later: retain working inputs and the still-current Review.
+        This API cannot obtain consent on the caller's behalf. Extraction stays
+        app-local; the already saved Binding is never rolled back here.
+        """
+        if get_ident() != self._owner_thread:
+            raise NamingSessionError("wrong_thread")
+        if type(confirm_replace_working_configuration) is not bool:
+            raise TypeError("Expected explicit replacement consent")
+        if not isinstance(review_id, UUID):
+            raise NamingSessionError("connection_review_required")
+        if not isValid(self) or self._closing:
+            raise NamingSessionError("owner_unavailable")
+        if self._admitting or self._close_reservation is not None:
+            raise NamingSessionError("busy")
+        if not confirm_replace_working_configuration:
+            return
+        controller, session, intent, state = self.controller, self.session, self._selection, self.session.state
+        if not self._connection_review_current(intent, review_id, state):
+            raise NamingSessionError("connection_review_required")
+        self._admitting = True
+        try:
+            # Reserve admission before arbitrary ownership code: nested Adoption
+            # is busy and coordinated Close can cancel this admission, not seal it.
+            if not self._owner_current():
+                raise NamingSessionError("owner_unavailable")
+            snapshot = NamingConfigurationSnapshot(state.binding, state.library, controller.extraction_rules)
+            # The last ownership callback has returned. Only local identity /
+            # immutable source checks and the official activation follow.
+            if (self.controller is not controller or self.session is not session
+                    or not self._connection_review_current(intent, review_id, state)):
+                raise NamingSessionError("connection_review_required")
+            controller.apply_naming_configuration(snapshot)
+            self._selection = replace(intent, phase=SelectionPhase.ACTIVATED)
+        finally:
+            self._admitting = False
+            if self._cancelled_admission == intent.identity:
+                self._cancelled_admission = None
+        self.changed.emit()
 
     def cancel_library_connection(self, connection_id: UUID) -> None:
         """Invalidate progress; a pending write still owns its real terminal result."""
