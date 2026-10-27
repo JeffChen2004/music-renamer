@@ -453,3 +453,102 @@ Extraction. In particular it does not close the Legacy naming gate or enable
 legacy settings rewrite, Adoption, Scan or media mutation. Explicit Template
 selection, consent, Binding CAS and activation belong to a later slice. No new
 Legacy activation, import wizard, GUI entry or Shared repair is provided here.
+
+## Connect existing Library / persist / review — Slice 5B-1
+
+`request_library_connection(preview_id, template_id) -> UUID` is an explicit
+Host-level connection confirmation, not a GUI entry. It only consumes this Host's
+current eligible accepted Candidate LOAD from a confirmed Missing/Legacy Binding.
+The Template ID is mandatory and resolved against that confirmed Library; `None`,
+unknown IDs and default fallback are not accepted. The canonical token path is
+persisted. Validation and the final callback-free admission precede any mutation.
+
+The connection source is frozen and retains owner/Session/Controller identities,
+Preview ID, accepted LOAD result (including path/revision/raw hash) and original
+persisted Binding identity. It extends the existing bounded selection intent,
+not a second Session, outcome history or persistence system. Session generations
+and operation UUIDs are captured by the normal Store requests. Once the Shared
+Binding draft is created, the old 5A Preview is intentionally invalid; it does not
+need to remain eligible or become a fresh grant. The connection owns progress.
+
+```text
+confirmed Candidate + explicit ID + connection consent
+→ Gate PENDING + Shared Binding draft
+→ background Binding CAS SAVE
+→ accepted COMMITTED Binding
+→ Application-owned load_library() (NOT load_library_candidate())
+→ validated explicit ID + new accepted Library result + fresh Review UUID
+→ REVIEW_READY, still PENDING, NO Adoption/Activation
+```
+
+Missing uses the original Missing expected; Legacy uses the original Loaded
+token. The Library and local settings are not written. Normal working Template,
+Alias/Cleanup, input revision, Undo and Extraction remain unchanged. Only the
+readiness transition invalidates old media Preview/preflight and naming generation;
+it cannot revive an old Scan. Existing media terminal outcomes retain their usual
+ownership. Pending writes reject duplicate connection/Preview requests.
+
+`connection_observation` is a frozen point-in-time view with connection ID, path,
+explicit selected ID, phase, persisted Binding observation, accepted COMMITTED
+Save (if any), Review ID/result/current Library, token-change flag, structured
+failure, pending request and unresolved reconciliations. `requires_confirmation`
+is always true: this slice grants no Adoption permission. `review_library` is only
+exposed for the current accepted LOAD and unchanged operation/source ownership;
+a retained projection is not a live lease. Any full-token difference from the
+Candidate, even an equal-revision/different-hash edit, sets `token_changed`.
+The original candidate consent must not authorize adopting that changed source.
+Missing selected IDs block review; they never resolve to the Library default.
+
+`reload_connection_sources(connection_id)` explicitly reads Binding (using the
+formal reconciliation API when required), validates the SAME path and selected ID,
+then LOADs Library. It creates a fresh Review ID, never saves, rebases/discards the
+Binding draft, acknowledges an unresolved outcome, changes target or activates.
+An observed Legacy/Missing/different Shared source fails closed. UNKNOWN remains
+UNKNOWN even if the current source matches the intended connection. No write is
+automatically retried. `cancel_library_connection(connection_id)` invalidates
+progress and cancels pending work, but retains its real terminal ownership.
+
+Failure policy (for an operation still owned by this connection):
+
+| Event | Persistent Binding | Session / Controller |
+| --- | --- | --- |
+| Invalid/stale Preview or ID, rejected before admission | No write | No draft/Gate change or submission |
+| Admission cancelled/closed/obsolete | No new Save from that admission | Retain candidate draft if already created; no late progress; Gate stays closed |
+| Missing-base `already_exists` / Loaded-base `stale_binding` | May contain another writer's document | Retain actual failure/base; BLOCKED, no retry |
+| Save NOT_COMMITTED | This Save did not commit; external edits remain possible | Retain draft/result; BLOCKED |
+| Save UNKNOWN | Commit may have occurred | Retain UNKNOWN/reconciliation; BLOCKED, read-only recovery |
+| COMMITTED + failed Library LOAD / missing selected ID | Shared connection is saved | Retain COMMITTED independently; BLOCKED, no activation |
+| Review token changed | Shared connection is saved | New Review and changed-token indication; fresh consent required in 5B-2 |
+| COMMITTED + accepted Close/cancel | Shared connection remains saved | Record real outcome, suppress successor IO / activation |
+| Reconciliation observes another source | Actual observed document is retained | BLOCKED; no target switch, rebase or acknowledgement |
+| Restart before current-session Adoption | Whatever Binding actually reached disk | Existing startup may automatically activate valid Shared; no rollback/history inference |
+
+Close reservations and synchronous notification admission guards cover the same
+selection intent. Callback-induced cancellation, ownership/input changes or Close
+are rechecked before IO; accepted foreign/duplicate results cannot release another
+pending request. Owned obsolete COMMITTED/UNKNOWN results are still recorded but
+cannot block or overwrite newer Controller state. A Host-owned failure gate change
+updates only that connection's recovery checkpoint before emitting notifications.
+Submission rejection is terminal BLOCKED, not an idle false SAVING indication.
+Ambiguous dispatch retains pending/cancellation until the real terminal result.
+
+Terminal delivery rechecks local request/intent ownership and captures the latest
+Session cancellation **after** the external ownership predicate returns, before
+accepting the result clears pending cancellation. A Close Coordinator veto may
+still cancel pending work: its true COMMITTED/UNKNOWN/LOAD outcome is retained,
+but cancellation prevents successor Library LOAD and Review publication.
+Dispatch exception recovery uses a callback-free checkpoint of the original
+intent, Controller and Session state. An obsolete exception is retained as an
+obsolete intent failure; it cannot overwrite newer Controller state, adopt a new
+generation or regain reload eligibility. A real pending submission remains owned
+until terminal delivery, even when submission subsequently raises.
+
+**Persistence warning:** connection consent saves the app-local Shared Binding.
+Although the current session still awaits Adoption, next startup can activate
+Shared automatically. Later/Cancel in a future Adoption UI does not undo Binding.
+There is no cross-file/Controller ACID transaction or automatic rollback.
+
+The existing Shared Selector/review/adoption guards are unchanged. The new
+connection cannot use `adopt_selection_sources()`; first Adoption belongs to
+5B-2. Initialize (5C), production GUI (5D), Shared A→B switching (5E), import,
+cross-Library Manager lifecycle and source watching are not provided here.

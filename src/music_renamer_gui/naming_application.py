@@ -50,6 +50,11 @@ class _SelectionIntent:
     failure: StoreFailure | None = None
     manager_notice: ManagerTerminalNotice | None = None
     manager_checkpoint: tuple[StoreResult, LibraryToken] | None = None
+    connection: _ConnectionSource | None = None
+    connection_request: StoreRequest | None = None
+    review_id: UUID | None = None
+    review_result: StoreResult | None = None
+    review_binding: LoadedNamingBinding | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +120,35 @@ class CandidateLibraryPreview:
     eligible: bool
 
 
+@dataclass(frozen=True, slots=True)
+class _ConnectionSource:
+    owner_id: UUID
+    session_id: int
+    controller_id: int
+    preview_id: UUID
+    preview_result: StoreResult
+    binding: LoadedNamingBinding | MissingNamingBinding
+
+
+@dataclass(frozen=True, slots=True)
+class ConnectionObservation:
+    """Persisted connection and reviewed source, never an Adoption grant."""
+    connection_id: UUID
+    path: Path
+    selected_id: str
+    phase: SelectionPhase
+    persisted_binding: LoadedNamingBinding | MissingNamingBinding | None
+    committed_save: StoreResult | None
+    review_id: UUID | None
+    review_result: StoreResult | None
+    review_library: LoadedNamingLibrary | None
+    token_changed: bool
+    requires_confirmation: bool
+    failure: StoreFailure | None
+    pending: StoreRequest | None
+    unresolved: tuple[Reconciliation, ...]
+
+
 class _StartupRunner:
     def __init__(self, host):
         self.host = ref(host)
@@ -124,6 +158,8 @@ class _StartupRunner:
         if host is None:
             raise NamingSessionError("owner_unavailable")
         host._request = request
+        if host._selection is not None and host._selection.connection is not None:
+            host._selection = replace(host._selection, connection_request=request)
         if host._candidate_dispatching:
             host._candidate = replace(host._candidate, request=request, phase="loading",
                                      draft_generation=request.draft_generation)
@@ -230,11 +266,25 @@ class NamingApplicationHost(QObject):
         selection = self._selection
         if selection is not None and self._request_intent != selection.identity:
             return False
+        session, controller = self.session, self.controller
         current = self._request_current(request, state)
-        cancelled = self._closing or state.cancellation_requested
+        # Ownership predicates can synchronously request cancellation. Capture
+        # it after the callback, before accept_result clears the pending flag.
+        latest = session.state
+        cancelled = self._closing or latest.cancellation_requested
+        if selection is not None and selection.connection is not None:
+            current = (current and self.session is session and self.controller is controller
+                and self._connection_current(selection) and self._request == request
+                and self._request_intent == selection.identity and latest.pending == request
+                and request.binding_generation == latest.binding_generation
+                and request.draft_generation == latest.draft_generation)
         # Record the real terminal outcome even when activation is now obsolete.
-        if not self.session.accept_result(result):
+        if not session.accept_result(result):
             return False
+        if (self.session is not session or self._selection is not selection and (
+                selection is None or self._selection is None
+                or self._selection.identity != selection.identity)):
+            return True
         self.last_result = result
         self._request = None
         self.delivery_failure = None
@@ -284,6 +334,15 @@ class NamingApplicationHost(QObject):
         return True
 
     def _request_current(self, request, state):
+        intent = self._selection
+        if intent is not None and intent.connection is not None:
+            current = self._owner_current()
+            return (current and self._connection_current(intent)
+                and request == intent.connection_request
+                and request.binding_generation == self.session.state.binding_generation
+                and request.draft_generation == self.session.state.draft_generation
+                and request.path == (self.session.binding_path if request.resource is Resource.BINDING
+                                     else intent.library_path))
         return (
             self._owner_current()
             and request.binding_generation == state.binding_generation
@@ -492,6 +551,117 @@ class NamingApplicationHost(QObject):
             loaded.library.available_templates if loaded else (),
             result.failure if result else None, eligible)
 
+    def _connection_current(self, intent):
+        """Callback-free ownership; no requirement for an old Shared snapshot."""
+        source = intent.connection
+        return (source is not None and isValid(self) and get_ident() == self._owner_thread
+            and self._selection is intent and source.owner_id == self.owner_id
+            and source.session_id == id(self.session) and source.controller_id == id(self.controller)
+            and not self._closing and self._close_reservation is None
+            and intent.phase is not SelectionPhase.OBSOLETE
+            and self.controller.naming_configuration is None
+            and self.controller.busy_task is BusyTask.NONE
+            and intent.revision == self.controller.input_revision
+            and intent.generation == self.controller.naming_generation
+            and self.controller.naming_readiness in (NamingReadiness.PENDING, NamingReadiness.BLOCKED))
+
+    def request_library_connection(self, preview_id: UUID, template_id: str) -> UUID:
+        """Explicit consent to persist this connection (including next startup).
+
+        Current-session Adoption is deliberately NOT provided by this API.
+        Only this Host's current accepted Preview can supply the source.
+        """
+        self._source_idle()
+        candidate, state = self._candidate, self.session.state
+        controller, session = self.controller, self.session
+        preview = self.candidate_preview  # external ownership predicate may reenter
+        if (candidate is None or preview is None or preview.intent_id != preview_id
+                or not preview.eligible or preview.loaded is None):
+            raise NamingSessionError("candidate_preview_required")
+        path = preview.loaded.token.path
+        binding = NamingBinding(NamingMode.SHARED, str(path), template_id)
+        preview.loaded.library.resolve_template(binding.selected_template_id)
+        source = _ConnectionSource(self.owner_id, id(session), id(controller),
+            candidate.identity, candidate.result, candidate.binding)
+        # Everything after the last external callback is local validation/state
+        # mutation until the guarded dispatch notification. Never recapture a
+        # newer input generation as authority for this original confirmation.
+        if (self.controller is not controller or self.session is not session
+                or session.state is not state or self._admitting
+                or not self._candidate_source_current(candidate)
+                or state.pending is not None or candidate.result is not preview.result
+                or not state.outcomes or state.outcomes[-1] is not candidate.result
+                or state.library is not preview.loaded or preview.path != path
+                or state.binding is not source.binding):
+            raise NamingSessionError("candidate_preview_required")
+        self._admitting = True
+        try:
+            controller.set_naming_readiness(NamingReadiness.PENDING)
+            session.set_binding_draft(binding)
+            self._selection = _SelectionIntent(uuid4(), template_id, path,
+                controller.naming_generation, controller.input_revision, SelectionPhase.SAVING,
+                review_only=True, connection=source)
+            identity = self._selection.identity
+            self._dispatch_selection(session.save_binding)
+            return identity
+        finally:
+            self._admitting = False
+
+    def reload_connection_sources(self, connection_id: UUID) -> UUID:
+        """Read/reconcile the same connection only; no Save, rebase or adoption."""
+        self._source_idle()
+        intent, state = self._selection, self.session.state
+        if (intent is None or intent.identity != connection_id or not self._connection_current(intent)
+                or state.library_draft is not None):
+            raise NamingSessionError("connection_review_required")
+        requirements = state.reconciliations
+        if any(x.result.request.resource is not Resource.BINDING for x in requirements):
+            raise NamingSessionError("unexpected_reconciliation_resource")
+        # No callbacks between this owned gate transition and intent checkpoint.
+        self.controller.set_naming_readiness(NamingReadiness.PENDING)
+        self._selection = replace(intent, generation=self.controller.naming_generation,
+            phase=SelectionPhase.READING_BINDING, failure=None, review_id=None,
+            review_result=None, review_binding=None)
+        self._dispatch_selection(lambda: self.session.reconcile(requirements[0].result.request.operation_id)
+            if requirements else self.session.load_binding())
+        return connection_id
+
+    @property
+    def connection_observation(self) -> ConnectionObservation | None:
+        intent = self._selection
+        if intent is None or intent.connection is None:
+            return None
+        owned = get_ident() == self._owner_thread and isValid(self) and self._owner_current()
+        state, result = self.session.state, intent.review_result
+        current = (owned and self._connection_current(intent) and not self._admitting
+            and state.pending is None and intent.phase is SelectionPhase.REVIEW_READY
+            and result is not None and state.outcomes and state.outcomes[-1] is result
+            and result.request.resource is Resource.LIBRARY and result.request.operation is Operation.LOAD
+            and result.request == intent.connection_request
+            and result.request.binding_generation == state.binding_generation
+            and result.request.draft_generation == state.draft_generation
+            and result.observation is state.library and state.binding is intent.review_binding
+            and state.library_path == intent.library_path)
+        reviewed = state.library if current and isinstance(state.library, LoadedNamingLibrary) else None
+        original = intent.connection.preview_result.observation
+        changed = (result is not None and isinstance(result.observation, LoadedNamingLibrary)
+                   and result.observation.token != original.token)
+        persisted = state.binding if isinstance(state.binding, (LoadedNamingBinding, MissingNamingBinding)) else None
+        return ConnectionObservation(intent.identity, intent.library_path, intent.candidate_id,
+            intent.phase, persisted, intent.committed_save, intent.review_id, result, reviewed,
+            changed, True, intent.failure, state.pending, state.reconciliations)
+
+    def cancel_library_connection(self, connection_id: UUID) -> None:
+        """Invalidate progress; a pending write still owns its real terminal result."""
+        if get_ident() != self._owner_thread:
+            raise NamingSessionError("wrong_thread")
+        intent = self._selection
+        if intent is None or intent.connection is None or intent.identity != connection_id:
+            raise NamingSessionError("connection_review_required")
+        self._selection = replace(intent, phase=SelectionPhase.OBSOLETE)
+        if self.session.state.pending is not None:
+            self.session.cancel()
+
     def register_template_manager(self, manager: TemplateManagerHost) -> None:
         """Explicit current-source link, no IO, signal connection or activation.
 
@@ -646,13 +816,17 @@ class NamingApplicationHost(QObject):
 
     def _intent_current(self):
         intent = self._selection
+        if intent is not None and intent.connection is not None:
+            return self._owner_current() and self._connection_current(intent)
         return (intent is not None and self._owner_current()
                 and intent.generation == self.controller.naming_generation
                 and intent.revision == self.controller.input_revision)
 
     def _dispatch_selection(self, action):
         intent = self._selection
+        session, controller = self.session, self.controller
         state = self.session.state
+        checkpoint = state
         generations = (state.binding_generation, state.draft_generation)
         previous_admission = self._admitting
         self._admitting = True
@@ -662,7 +836,10 @@ class NamingApplicationHost(QObject):
             self.changed.emit()
             state = self.session.state
             if (self._selection.identity != intent.identity or not self._intent_current()
-                    or generations != (state.binding_generation, state.draft_generation)):
+                    or generations != (state.binding_generation, state.draft_generation)
+                    or intent.connection is not None and (
+                        self._selection is not intent or self.session.state is not state
+                        or state.pending is not None)):
                 if self._selection.identity == intent.identity:
                     self._selection = replace(self._selection, phase=SelectionPhase.OBSOLETE)
                     self._recovery_timer.stop()
@@ -687,8 +864,19 @@ class NamingApplicationHost(QObject):
                 self.delivery_failure = str(error)
                 self.changed.emit()
             else:
-                self._selection_failure(StoreFailure(getattr(error, "code", "unexpected_error"),
-                    "dispatch", self.session.binding_path))
+                failure = StoreFailure(getattr(error, "code", "unexpected_error"),
+                    "dispatch", session.binding_path)
+                if intent.connection is not None and not (
+                        self.session is session and self.controller is controller
+                        and session.state is checkpoint and self._connection_current(intent)):
+                    # No ownership callback here: an exception cannot grant the
+                    # old intent a newer Controller generation or Session base.
+                    if self._selection is intent:
+                        self._selection = replace(intent, phase=SelectionPhase.OBSOLETE, failure=failure)
+                        self._recovery_timer.stop()
+                        self.changed.emit()
+                else:
+                    self._selection_failure(failure)
         finally:
             # Session pending owns accepted submissions from here. Rejected or
             # cancelled admission leaves no permanent Host busy reservation.
@@ -698,6 +886,16 @@ class NamingApplicationHost(QObject):
 
     def _selection_failure(self, failure):
         self._selection = replace(self._selection, phase=SelectionPhase.BLOCKED, failure=failure)
+        if self._selection.connection is not None:
+            code = "connection_saved_review_unavailable" if self._selection.committed_save else failure.code
+            self.controller.set_naming_readiness(NamingReadiness.BLOCKED, error=code)
+            # Only this callback-free, Host-owned gate transition advances the
+            # recovery checkpoint. External/newer generations are never adopted.
+            self._selection = replace(self._selection, generation=self.controller.naming_generation)
+            if self.session.state.pending is None:
+                self._recovery_timer.stop()
+            self.changed.emit()
+            return
         code = ("selection_saved_activation_unavailable" if self._selection.committed_save
                 else failure.code)
         self.block(code)
@@ -705,7 +903,8 @@ class NamingApplicationHost(QObject):
     def _finish_selection_result(self, result, current, cancelled):
         intent = self._selection
         request = result.request
-        if request.operation is Operation.SAVE and result.outcome is Outcome.COMMITTED:
+        if (request.resource is Resource.BINDING and request.operation is Operation.SAVE
+                and result.outcome is Outcome.COMMITTED):
             self._selection = replace(intent, committed_save=result)
         if not current:
             self._selection = replace(self._selection, phase=SelectionPhase.OBSOLETE)
@@ -726,22 +925,33 @@ class NamingApplicationHost(QObject):
                 if (not isinstance(binding, LoadedNamingBinding)
                         or binding.binding.mode is not NamingMode.SHARED
                         or Path(binding.binding.library_path) != intent.library_path):
-                    raise NamingSessionError("shared_binding_source_mismatch")
+                    raise NamingSessionError("connection_source_mismatch" if intent.connection is not None
+                                             else "shared_binding_source_mismatch")
                 if request.operation is Operation.SAVE:
                     if (result.outcome is not Outcome.COMMITTED
                             or binding.binding.selected_template_id != intent.candidate_id):
                         raise NamingSessionError("selection_commit_mismatch")
                 elif not intent.review_only:
                     raise NamingSessionError("unexpected_selection_operation")
+                if intent.connection is not None and binding.binding.selected_template_id != intent.candidate_id:
+                    raise NamingSessionError("connection_source_mismatch")
                 # During review keep the original candidate/base. Binding path is
                 # fixed in this slice, so no draft rebase is needed for Library LOAD.
-                self._selection = replace(self._selection, phase=SelectionPhase.RELOADING_LIBRARY)
+                self._selection = replace(self._selection, phase=SelectionPhase.RELOADING_LIBRARY,
+                    review_id=None,
+                    review_result=None, review_binding=binding if intent.connection is not None else None)
                 self._dispatch_selection(self.session.load_library)
             else:
+                if intent.connection is not None and request.operation is not Operation.LOAD:
+                    raise NamingSessionError("unexpected_connection_operation")
+                if intent.connection is not None and self.session.state.binding is not intent.review_binding:
+                    raise NamingSessionError("connection_source_mismatch")
                 snapshot = self._selection_snapshot()
                 self._recovery_timer.stop()
-                if intent.review_only:
-                    self._selection = replace(self._selection, phase=SelectionPhase.REVIEW_READY)
+                if intent.review_only or intent.connection is not None:
+                    self._selection = replace(self._selection, phase=SelectionPhase.REVIEW_READY,
+                        review_id=uuid4() if intent.connection is not None else intent.review_id,
+                        review_result=result if intent.connection is not None else None)
                 else:
                     self.controller.apply_naming_configuration(snapshot)
                     self._selection = replace(self._selection, phase=SelectionPhase.ACTIVATED)
@@ -779,6 +989,8 @@ class NamingApplicationHost(QObject):
         """Explicitly adopt reviewed current values, not proof of an unknown Save."""
         if type(discard_working_text) is not bool:
             raise TypeError("Expected explicit discard consent")
+        if self._selection is not None and self._selection.connection is not None:
+            raise NamingSessionError("connection_adoption_not_available")
         controller, session = self.controller, self.session
         self._selection_idle(allow_dirty=discard_working_text)
         intent, state, result = self._selection, session.state, self.last_result
