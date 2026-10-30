@@ -1,6 +1,6 @@
 # Music Renamer — Current State
 
-狀態快照：2026-10-19；檢查基準為 `4cd14a2d71312f2d28670fbce6e19928b1052d80`（`main`）。這是新對話的壓縮上下文，不是 changelog、roadmap 或新的實作授權。開始工作前仍需重新確認 Git 狀態與相關實作；本文件不取代 authoritative references。
+狀態快照：2026-10-27；檢查基準為 `1802f63aaef276edb0621c9f688e0c458b98d77a`（`main`）。這是新對話的壓縮上下文，不是 changelog、roadmap 或新的實作授權。開始工作前仍需重新確認 Git 狀態與相關實作；本文件不取代 authoritative references。
 
 ## 1. Purpose
 
@@ -36,11 +36,18 @@ App-local Binding LOAD → Shared Library LOAD → committed NamingConfiguration
 
 Manager Library SAVE → accepted COMMITTED notice → Application-owned Library LOAD
 → REVIEW_READY（Gate 關閉，非 activation）→ 明確 Adoption → atomic activation
+
+confirmed Missing / Legacy Binding → explicit Candidate Library LOAD / Preview
+→ 明確 Template ID + connect consent → Binding CAS SAVE / COMMITTED
+→ Application-owned Library LOAD / 新 Review UUID
+→ 明確確認替換工作配置 → First Adoption → atomic activation
 ```
 
 Core `NamingLibrary` schema v1 管理 Template definitions、Alias、Cleanup；Windows Store 使用 revision + raw-byte SHA-256 CAS、persistent sidecar LockFileEx 與 atomic publication。App-local `NamingBinding` schema v1 保存 mode、Library absolute path、selected ID；Binding CAS 使用 path + raw-byte hash。Library／Binding 是獨立資源，不是跨檔案 atomic transaction。
 
 Main Window 長期持有 `NamingApplicationHost` 與獨立的 `TemplateManagerHost`；各自使用 NamingSession／Runner，Manager 不保存正式 Binding，也不 parent 到短命 Dialog。Session 分開保存 confirmed observations、drafts、pending requests、terminal outcomes 與 reconciliation。Qt Runner 將 Store IO 放背景，單 worker thread，最多一筆 bounded successor handoff；不重疊 IO、不 blind retry。
+
+首次連接流程是 Shared-first 的 Host-only API：`request_candidate_preview()` → `request_library_connection()` → `adopt_library_connection()`，沿用既有 Session／Runner／Stores／Controller，沒有第二套 persistence。Binding Save 與當次 Controller Adoption 分離；正式 GUI 尚未接上此流程。已保存的有效 Shared Binding 在下次 Startup 可直接啟用 Shared，不依賴舊 intent 或上次是否 Adoption。
 
 Manager 的 Template／Alias／Cleanup 三分頁共用同一 Library draft。`update_rules()` 提供兩組 Rules 的完整更新；`update_forms()` 以明確 UNCHANGED／ADD／EDIT operation 合併 Template 與 Rules，全部通過正式 Core validation 後才單次更新 Session draft/generation，保留原 CAS base、Library revision 與原始字串/順序。表單尚未 Apply 與 draft 尚未 Save 分開；跨頁 aggregate dirty/checkpoint 共同保護 Save／Reload／Discard／Close。
 
@@ -57,6 +64,8 @@ Manager 的 Template／Alias／Cleanup 三分頁共用同一 Library draft。`up
 
 手動開發驗證使用獨立 `啟動 Music Renamer - Shared 測試.bat`，不取代正式 launcher。其 dev-only setup 使用正式 Store APIs，在 `.dev-shared-smoke/appdata/` 建立 Library／Binding；重啟不覆寫，corrupt／partial／錯 ID/path fail closed。Repository 內 root 僅限 `.dev-shared-smoke/` 及子目錄；外部可用獨立 root，拒絕 `..`、APPDATA 重疊與 linked/reparse paths。測試標題明確標示環境，無音訊 seed／自動 Scan／Rename／Undo。它不是正式 Mode Switching；操作與安全清除見 [shared-gui-smoke.md](shared-gui-smoke.md)。
 
+以上是現有 GUI 使用流程。新完成的 5A／5B 首次連接僅可由正式 Host API 呼叫，沒有一般使用者可操作的連接／建立／首次 Adoption 入口；不能把測試 launcher 視為該入口。
+
 ## 4. Stable Contracts / Invariants
 
 安全規則以 [AGENTS.md](../AGENTS.md) 為準；這裡只摘要接續工作必須理解的邊界：
@@ -71,6 +80,10 @@ Manager 的 Template／Alias／Cleanup 三分頁共用同一 Library draft。`up
 - Naming Readiness 是 PENDING／LEGACY_READY／SHARED_READY／BLOCKED；所有正式 Scan／Preflight／Execution 入口受 Gate 與 Controller-owned naming generation 保護，不只 disable buttons。已開始的 Rename／Undo terminal outcomes 仍須如實接受。
 - Activation 僅接受 confirmed Loaded Binding／Library：Template、Alias、Cleanup 來自同一 Library，Extraction app-local；完整驗證後一次套用，不逐欄位混合來源。persisted／candidate／active Template IDs 不混用。
 - Library Save 不等於 Adoption；Review 保留 working text、關閉 Gate，obsolete／foreign／duplicate results 不更新新配置。Stale／UNKNOWN 不盲目重送、rollback 或假裝成功；reconciliation 是明確只讀核對，不證明歷史 write ownership。
+- Candidate Preview 僅接受 confirmed Missing／Legacy Binding，保持唯讀，不建立 Binding draft、選取預設 Template 或修改 Controller。連接必須使用目前有效的 Host-owned Preview 與明確 Template ID；Missing／Loaded Legacy 使用原 observation／token 作 Binding CAS。
+- 首次 Adoption 必須有 accepted Binding SAVE／COMMITTED、目前 Application-owned LOAD／Review UUID 與嚴格布林確認；一次替換工作 Template／Alias／Cleanup，Extraction 保持 app-local。Binding token 必須與原 COMMITTED observation 一致；Candidate 與新 Review 的 Library token 可不同，但必須確認新 Review UUID。Same-token Reload 也建立新 UUID，A→B→A 不復活舊確認。
+- NOT_COMMITTED／COMMITTED／UNKNOWN 保留各自真實語意；UNKNOWN matching readback 不能冒充原 Save COMMITTED，也不能 First Adoption。Later 保留工作配置及仍有效 Review；明確取消撤銷 intent，不回寫 Legacy、不 rollback Binding、不恢復 Legacy Ready。下次 Startup 獨立依實際 persisted Binding 啟動，不證明歷史 UNKNOWN ownership。
+- First Adoption guard 先於 ownership callback；callback 後以原 identities、observations、tokens、revision／generations 作 callback-free final admission，再直接 Atomic Activation。Nested／Close／Cancel／obsolete／pending／reconciliation 拒絕過時採用；成功終結 intent、解除 guard 後才通知 observers。取消不丟失 terminal outcomes，舊 exception recovery 不覆寫較新 Controller 或補授權新 generation。
 - Template/Rules 全部驗證成功後才單次更新 Manager draft；invalid form 不改 Session/generation/base。Dirty Reload 不 discard/rebase，跨頁確認 checkpoint 包含原始內容與 monotonic edit generation；Close veto/exception cleanup 後依當前狀態重算 actions，不無條件 enable。
 - Manager-originated Review 使用 accepted terminal identity/full token checkpoint 與既有 bounded history。後續不同 token、Missing/failed LOAD、A→B→A 或 history expiration 拒絕舊 Review；same-token Reload 可接受。Application 可自行讀到較新外部版本，不要求兩個 Host token 相同。Adoption 在最後 ownership callback 後作 callback-free final admission；accepted Close 不可重新 activation，veto 不永久封鎖合法操作。
 - Window Close 納入 App、Manager、實際 Dialog、media 與 retained unresolved outcomes：all-owner reservation → validation → callback-free final checks → sealing；veto 不永久封閉其他 owner。Pending 只請求 cancellation，UNKNOWN exit 需明確 consent。
@@ -98,6 +111,7 @@ Manager 的 Template／Alias／Cleanup 三分頁共用同一 Library draft。`up
 | `NamingConfigurationSnapshot` | confirmed Binding／Library＋app-local Extraction；供 Controller 完整驗證後一次 activation，不能使用 Session drafts。 |
 | `SessionState` / `StoreRequest` / `StoreResult` / `Reconciliation` | immutable observations/drafts、operation UUID/path/generations、READ_ONLY/COMMITTED/NOT_COMMITTED/UNKNOWN 與待核對來源；foreign/duplicate result 不釋放其他 pending。 |
 | `SelectionObservation` / `ManagerTerminalNotice` | persisted/candidate/active IDs 與 phase；Manager notice 是 accepted result identity 的 projection，不是 draft 或 activation 資料。 |
+| `CandidateLibraryPreview` / `ConnectionObservation` | immutable Host projections；前者沒有 selected ID／寫入授權，後者分開呈現 persisted Binding、COMMITTED Save、Review UUID/result/Library、token_changed、pending/reconciliation。保留的 projection 不是未來操作的 live authority。 |
 
 Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extraction，Template working text 不在此 schema。Shared definitions／rules 在 Library v1，selection 在 Binding v1；不要為新入口自行合併或擴充 schema。`NormalizationConfigSnapshot`／`ScanRequest` 將有效配置送入 worker。
 
@@ -110,6 +124,7 @@ Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extrac
 - **Rename / Undo:** chain、swap、cycle、case-only rename；two-phase Windows no-replace moves，identity validation，best-effort rollback/compensation 與 structured outcomes。
 - **GUI / persistence:** Format Editor、Alias / Cleanup / Extraction editors、provenance Preview、Copy、background Scan / preflight / Rename / Undo。Settings Save 寫 v3；v1/v2 backward-load 預設 extraction disabled，不自動 rewrite；未知 keys/future schema 整份拒絕，persistence failure 不更新 active config。
 - **Shared GUI:** Phase 3 與 Slice 4A/4B/4C 已完成並提交：Selector、三分頁 Manager、combined-form atomic draft update、validation feedback lifecycle、Binding CAS selection、Manager COMMITTED → App Review → explicit Adoption、freshness/final admission guards、Readiness 與 multi-owner Close。Slice 4 獨立 Review/必要修復及 Windows 手動驗收完成；Slice 4C 使用者確認 6/6 通過，非本輪重新手測。正式切換／匯入／初始化入口未提供。
+- **First Shared connection:** Slice 5A Candidate Preview、5B-1 Connect／Persist／Review、5B-2 First Adoption／Restart Safety 均已 Review 並本地提交。Host-level 首次連接流程完整，保留 Legacy Startup 相容；首次 Adoption 使用正式 Controller Atomic Activation。正式 GUI connection／creation／first-adoption wiring 尚未完成，Application Host 的新 Library 初始化流程亦未提供。
 - **Dev smoke environment:** 已提交隔離 launcher/script/root policy 與 30 個 tests；可重啟驗證測試設定 persistence，不是正式 Shared Mode 啟用或 migration。
 - **Compatibility:** 真實 Downloader Opus/M4A metadata、JPEG cover、dry-run 與 copy-based Rename/Undo preservation tests；不推定另一 repository 的 adapter/UI 進度。
 
@@ -123,54 +138,61 @@ Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extrac
 - Slash capture `MyGO!!!!! cover ver.` 不拆 version；quoted-title capture 可將 `【Official Live Video】` 併入 title_artist，不做 canonicalization。五筆候選案例皆仍 `Needs more samples`，見 [extraction-observations.md](extraction-observations.md)。
 - Real sample tests 依賴 ignored local `test_samples/`；缺 samples 時會 skip。測試覆蓋存在不等於所有 checkout 都會實際執行這些 cases。
 - Shared Store 僅 Windows fixed local NTFS/trusted private directory；拒絕不支援的 path aliases、reparse/hardlinks，不保證 network/cloud-sync、custom ACL preservation、power-loss safety 或跨 Library/Binding atomicity。
-- 無 persistent UNKNOWN history／通用 blocked-source recovery UI／filesystem watcher；部分來源失敗需 restart。Freshness guard 只檢查已被 Manager 確認的 observation history，不能即時偵測尚未觀察到的外部更新。普通 Reload 不自動 discard/rebase draft；保留 working format 同時採用新 shared rules 的 atomic override 未實作。
+- 無 persistent UNKNOWN history／通用 blocked-source recovery UI／filesystem watcher；部分來源失敗需 restart。Manager freshness guard 檢查已確認的 observation history，不能即時偵測尚未觀察到的外部更新。普通 Reload 不自動 discard/rebase draft；保留 working format 同時採用新 shared rules 的 atomic override 未實作。
+- 首次連接／Adoption 僅 Host-level；5C 新 Library 初始化流程、5D 正式 GUI 接線、5E Shared A→B switching 尚未實作。First Adoption 的 Binding token 一旦不同於原 COMMITTED token 就拒絕，不自動 rebase；connection Review freshness 只針對已接受的 LOAD／UUID，不提供即時檔案監控。
 - 同 App 的 Selector/Manager 互斥及 selected ID protection 不等於跨 App reference integrity。Dev GUI 仍具正式 Rename/Undo 能力，不是強制 Preview-only sandbox；不要選真實媒體。
 
 ## 8. Current Work
 
-Slice 4A／4B／4C 已完成實作、獨立 Review、修復、Windows 手動驗收及本地 Commit。目前沒有進行中的功能實作；本輪僅做文件一致性與快照更新。Slice 5 尚未開始；Downloader Shared Naming integration 亦未開始，不以此推定另一 repository 既有 adapter 的狀態。
+Slice 5A Candidate Preview、5B-1 Connect／Persist／Review、5B-2 First Adoption／Restart Safety 均已完成實作、獨立 Review 及本地 Commit；Host-level 首次 Shared 連接流程完整，首次連接／建立／採用的正式 GUI 尚未接線。目前沒有進行中的未提交功能實作，本輪僅更新專案快照。5C／5D／5E 尚未開始；Downloader Shared Naming integration 保留為後續跨 repository 工作，不推定另一 repository 既有 adapter 的狀態。
 
 ## 9. Recent Decisions
 
-- v0.5.0 annotated release tag 固定；目前 Shared Naming／Exact Cover／dev smoke 是其後的 development HEAD，未建立新 release。
+- v0.5.0 annotated release tag 固定；目前 Shared Naming／Exact Cover／dev smoke／首次連接是其後的 development HEAD，package 仍為 0.5.0，不推定已發布新 Release。
 - Template legality 採 explicit catalog，Planner 正式 render resolved TemplateContext；不把 derived fields 併入 TrackMetadata。
 - Extraction 在 Alias / Cleanup 後讀取 fixed effective title snapshot，再 render/sanitize；proposals 先收集再合併，不以先命中規則作優先權。
 - Extraction explicit opt-in，settings v3 保留舊 schema compatibility 與 persistence-first state update。
 - Library definitions/default、app-local selected ID、session working text 分開；Library Save、Binding Save、Review、Adoption 各有獨立語意，不是 save-all transaction。
-- Shared Template/Alias/Cleanup 共用一份 Library draft 與完整文件 CAS；Save 不 activation。Slice 5 才規劃正式 Explicit Import／Initialize／Mode／Path Switching，開發測試 setup 與純 legacy conversion primitives 不替代該功能。
+- Shared Template/Alias/Cleanup 共用一份 Library draft 與完整文件 CAS；Library Save 不 activation，Binding CAS Save 亦不代表當次 Controller 已 Adoption。
+- Shared-first，保留 Missing／Legacy Startup 相容。首次 Adoption 明確確認替換整份工作命名配置，沒有 Legacy Import；已保存 Binding 可在下次 Startup 自動啟用 Shared。UNKNOWN reconciliation 不證明原 SAVE COMMITTED。
+- 後續主線為 5C 新 Shared Library 初始化、5D 正式 GUI connection／creation／adoption；5E Shared A→B switching 次要優先。不規劃完整 Legacy↔Shared 雙向切換，Legacy Import Wizard 不是近期目標；dev setup 與既有純 conversion primitives 都不替代正式啟用流程。
 - 新 extraction pattern 先收集 positive/negative samples；不因單一 observation 放寬規則，亦不自動 logging/telemetry。
 - Project context 入口由 `AGENTS.md` 規定：substantial planning / implementation 前閱讀本 snapshot 與相關 architecture / contract 文件。Snapshot 不高於 AGENTS、explicit contracts、source code 或 tests；遇到 stale/conflicting 資訊應回報，不默認它正確。
 
 ## 10. Repository Health
 
-本輪更新前 working tree clean、index 空。2026-10-19 本輪僅做 pytest collection：**1973 cases**（依檔名分類：`test_gui_*.py` 1005、其他 tests 968）。Collection 不等於 passed，也不是本輪 Core/GUI suite 執行結果。使用 `-B`、停用 cacheprovider、外部 basetemp 與 process-local media-open audit guard；不執行 fixtures/test bodies，不讀取/複製音訊。
+本輪更新前 working tree clean、index 空。這次只有文件更新，**未執行測試或 collection**；沒有本輪新測試數據，也不以舊 collection 數量代表目前 suite 規模。
 
-最近限定回歸（歷史執行，不是本輪重跑）：Slice 4C 最終 Review 在提交前相同程式/測試內容上執行新增 admission **12 passed**，以及包含這 12 cases 的 integration/Foundation/Manager/Close/Activation **174 passed**；另有 3 個唯讀 exception/nested/native-destruction probes 通過。修復階段 Core configuration subset **587 passed**，不是完整 Core-only suite。上述內容已納入 `4cd14a2`。
+最近已確認證據：5B-2 Independent Review 在提交前相同 source／tests 上執行 **535 個限定安全回歸，全部通過**，包含 **64 個新增 First Adoption cases，其中 10 個原生 Store／Restart cases**；其餘 471 cases 覆蓋 Connection、Candidate、Session／Runner、Startup／Selection、Activation、Foundation／Manager／Close 與 Shared Rules Review。該次 Review 對應的 source／tests 已提交於 `1802f63`；另有 3 個 read-only public-API probes 通過，並非額外已提交的永久 cases。這些是先前 Review 的實際結果，不是本輪重跑；未發現 correctness findings 或 Required Before Commit blocker。
 
-最近一次已回報 Full Suite 為 **1943 passed**：Slice 4B-2 UX/Validation Feedback 實作內容，後提交於 `50d9f3cbd0e286d2aaa351b867035a8a381efcaa`。此為過往驗證回報，未找到可核對的已追蹤原始測試 log；不能當成目前 HEAD 的完整測試結果。Slice 4C 新增 30 cases 後未以該歷史 Full Suite 證明全量通過；本輪亦不重跑媒體測試。Windows Slice 4 手動驗收以使用者確認為依據，非自動化測試或本輪重新手測。
+上述安全測試使用外部隔離 temp、`-B`、停用 pytest cache、offscreen Qt，不接觸真實音訊 samples。**5B-2 未執行完整 Full Suite 或正式 Windows GUI 手動驗收**；不能將限定回歸當成全量 suite／正式 GUI acceptance。既有 Slice 4 Windows 手動驗收仍為使用者先前確認，不等於首次連接 GUI 已驗收。
 
 主要測試群組涵蓋 metadata/container compatibility、template/optional/derived contracts、normalization/resolution/extraction conflicts、Planner errors/collisions/dependencies、identity/preflight、Rename/Undo failure recovery，以及 GUI stale results/settings/provenance/copy。參考檔案見末節。
 
-既有 `.pytest_cache` ACL 例外保持不動，本輪 `-B`／停用 cacheprovider，未重新查 ACL。`.gitignore` 排除 `.venv/`、cache、bytecode、egg-info、build/dist、`test_samples/` 與 `.dev-shared-smoke/`；external smoke root 不屬於本 Git working tree，不宣稱受此 ignore 保護。
+既有 `.pytest_cache` ACL 例外保持不動，本輪未執行 pytest 或重新查 ACL。`.gitignore` 排除 `.venv/`、cache、bytecode、egg-info、build/dist、`test_samples/` 與 `.dev-shared-smoke/`；external smoke root 不屬於本 Git working tree，不宣稱受此 ignore 保護。
 
 ## 11. Git / Release State
 
-- Branch：`main`；HEAD：`4cd14a2d71312f2d28670fbce6e19928b1052d80`，`fix(gui): guard shared rules adoption against stale review and close`。Slice 4A/4B/4C 均已本地提交；不是新的 release。
+- Branch：`main`；HEAD：`1802f63aaef276edb0621c9f688e0c458b98d77a`，`feat(gui): add first shared library connection adoption`。Slice 4 與以下 5A／5B 均已本地提交；不是新的 release。
+- 5A（Git history 核對）：`90abd0e6ff7b7ef1e9185025ca8b0bbf5fa2cc4d` — `feat(gui): add read-only shared library candidate preview`。
+- 5B-1：`cd5b823ac1d4aa8b07548288770cbc7d783d02be` — `feat(gui): add shared library connection and binding review`。
+- 5B-2：`1802f63aaef276edb0621c9f688e0c458b98d77a` — `feat(gui): add first shared library connection adoption`。
 - Package authoritative version：`pyproject.toml` 的 `0.5.0`；README current release：`v0.5.0`。
 - 最新既有 release tag `v0.5.0` 為 annotated，resolves to `d810e67d21f854a142bae005811ee21c074e0956`，`Prepare Music Renamer v0.5.0`；tag message：`Music Renamer v0.5.0`。Development HEAD 在此 tag 之後，不能把 README 的 release scope 當成全部 HEAD 能力。
 - 既有 `v0.2.0`、`v0.3.0`、`v0.4.0` 亦為 annotated tags。此節是目前定位，不重述版本歷史；remote publication 不由本地 tag 存在推定。
-- 本次 refresh 開始前 clean；完成後只修改 `docs/current-state.md`、`docs/naming-application.md`、`docs/naming-session.md`，index 空，文件保持 uncommitted。未建立 commit/tag 或 push；開始新工作前重新核對。
+- 本次 refresh 開始前 clean；完成後只修改 `docs/current-state.md`，index 空，文件保持 uncommitted。未建立 commit/tag 或 push；開始新工作前重新核對。
 
 ## 12. Open Questions
 
-- Slice 5 Explicit Shared Initialization／Legacy Import／Mode & Path Switching 尚待 Read-only Planning Audit：需釐清明確同意、既有設定保留、獨立 Library/Binding 寫入失敗與 active-job/source ownership 等契約；尚無實作或已核准的新 migration flow。Downloader Shared Naming integration 另行規劃。
+- 5C 尚需釐清新 Library 初始化與獨立 Binding Save 的明確同意、並行建立、部分完成／UNKNOWN 復原；已有 Store／Session initialization primitives，不等於正式 Application／GUI 流程已完成。
+- 5D 必須接首次 connection／creation／adoption 的 GUI 確認與錯誤呈現；現有 Shared Adoption handler 假設已有 active Shared snapshot，不能直接當成首次 Adoption 入口。5E 的 Shared A→B ownership／draft／path switching 政策另行規劃；不擴為完整 Legacy↔Shared 切換或近期 Import Wizard。Downloader integration 留至後續跨 repository 工作。
 - 五筆 observations 的精確 source/channel、additional samples、negative samples 與使用者期望仍需補齊；不視為 accepted rules。
 - Metadata schema §16 / §17 保存 schema 撰寫當時的 M4A validation 與 Core v0.1 scope；README / tests 描述較新現況。這是帶明確時間限定的舊狀態段落，不能用來判定目前只支援 dry-run 或 M4A 尚未驗證。是否另行更新該文件的歷史狀態段落，尚未授權；本次不修改或重新定義 contract。
 - README v0.5.0 的「只有兩種 extraction／不支援 Cover」不代表 development HEAD：Core 已有 opt-in Exact Cover，GUI 仍只有兩個 toggles。Library/Binding 等文件的 Slice 1 開頭亦為分層／當時範圍說明，不能用來否定後續 GUI wiring。
 
 ## 13. Next Likely Step
 
-**Slice 5 Read-only Planning Audit — Explicit Shared Initialization／Legacy Import／Mode & Path Switching。** 以現有 Library/Binding/Session/Host 與已完成的 Shared GUI 為基準，先釐清跨資源失敗與 ownership/consent 契約，不直接開始 implementation；Downloader integration 不混入本輪。
+**5C — Initialize New Shared Library。** 以既有 Store／Session primitives 與已完成的首次連接 Host 流程為基礎，先確認初始化、獨立 Binding persistence 與失敗復原契約，再依授權實作。後續為 **5D — Production GUI Connection／Creation／Adoption**；**5E — Shared Library A→B Switching** 為次要優先。Downloader Integration 為其後的跨 repository 工作；這些方向不是本快照新增的實作授權。
 
 ## 14. Authoritative References
 
@@ -187,6 +209,7 @@ Slice 4A／4B／4C 已完成實作、獨立 Review、修復、Windows 手動驗�
 - Shared GUI source：[naming_application.py](../src/music_renamer_gui/naming_application.py)、[naming_session.py](../src/music_renamer_gui/naming_session.py)、[naming_store_runner.py](../src/music_renamer_gui/naming_store_runner.py)、[template_manager.py](../src/music_renamer_gui/template_manager.py)、[naming_close.py](../src/music_renamer_gui/naming_close.py)、[main_window.py](../src/music_renamer_gui/main_window.py)、[app.py](../src/music_renamer_gui/app.py)。
 - Tests：[test_templates.py](../tests/test_templates.py)、[test_context_resolution.py](../tests/test_context_resolution.py)、[test_extraction.py](../tests/test_extraction.py)、[test_extraction_rules.py](../tests/test_extraction_rules.py)、[test_planner_extraction_integration.py](../tests/test_planner_extraction_integration.py)、[test_preflight.py](../tests/test_preflight.py)、[test_executor_failures.py](../tests/test_executor_failures.py)、[test_undo_failures.py](../tests/test_undo_failures.py)、[test_real_samples.py](../tests/test_real_samples.py)、[test_gui_extraction_settings.py](../tests/test_gui_extraction_settings.py)、[test_gui_extraction_configuration.py](../tests/test_gui_extraction_configuration.py)、[test_gui_provenance.py](../tests/test_gui_provenance.py)、[test_gui_preview_copy.py](../tests/test_gui_preview_copy.py)。
 - Shared regressions：[test_gui_naming_activation.py](../tests/test_gui_naming_activation.py)、[test_gui_naming_startup.py](../tests/test_gui_naming_startup.py)、[test_gui_naming_selection.py](../tests/test_gui_naming_selection.py)、[test_gui_template_selector.py](../tests/test_gui_template_selector.py)、[test_gui_naming_foundation.py](../tests/test_gui_naming_foundation.py)、[test_gui_template_manager_integration.py](../tests/test_gui_template_manager_integration.py)、[test_gui_shared_smoke_environment.py](../tests/test_gui_shared_smoke_environment.py)。
+- Slice 5A／5B Host contracts／regressions：[naming-application.md](naming-application.md) 的對應章節、[test_gui_naming_candidate.py](../tests/test_gui_naming_candidate.py)、[test_gui_naming_connection.py](../tests/test_gui_naming_connection.py)、[test_gui_naming_first_adoption.py](../tests/test_gui_naming_first_adoption.py)。
 - Slice 4：[shared_rules_editor.py](../src/music_renamer_gui/shared_rules_editor.py)、[test_gui_manager_rules_draft.py](../tests/test_gui_manager_rules_draft.py)、[test_gui_manager_combined_forms.py](../tests/test_gui_manager_combined_forms.py)、[test_gui_shared_rules_editor.py](../tests/test_gui_shared_rules_editor.py)、[test_gui_shared_rules_review_integration.py](../tests/test_gui_shared_rules_review_integration.py)。
 
 若本快照與未來 code/tests/guidance 不一致，先核對並回報差異，不用本文件覆蓋較新的 contract。更新本快照時重查日期、Git baseline、Current Work、health evidence 與唯一下一步，不累積成版本歷史。
