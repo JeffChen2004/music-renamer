@@ -219,7 +219,7 @@ def test_invalid_library_no_initialize(window, monkeypatch, kind):
     d.preview_path(shared.token.path)
     if kind == "missing":
         r.finish(MissingNamingLibrary(shared.token.path))
-        assert "尚未提供建立" in d.status_label.text()
+        assert "Existing 流程不會建立" in d.status_label.text()
     else:
         code = "invalid_document" if kind == "corrupt" else "unsupported_schema"
         r.finish(code=code)

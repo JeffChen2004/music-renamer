@@ -9,7 +9,7 @@ from shiboken6 import isValid
 
 from music_renamer_core.naming_library_store import MissingNamingLibrary, NamingLibraryStoreError
 from .controller import BusyTask, NamingReadiness
-from .naming_application import SelectionPhase
+from .naming_application import InitializationPhase, SelectionPhase
 from .naming_binding import LoadedNamingBinding, MissingNamingBinding, NamingMode
 from .naming_session import Outcome
 
@@ -27,9 +27,15 @@ class SharedLibraryDialog(QDialog):
         self._attempt = 0
         self._source_key = None
         self._error_state = None
-        self.setWindowTitle("共享命名設定 — 連接既有 Library")
+        self._path_intent = "new" if host.initialization_observation is not None else "existing"
+        preview = host.candidate_preview
+        self._path_source = self._preview_source(preview) if preview is not None else None
+        self._requesting_path = False
+        self.setWindowTitle("共享命名設定 — 建立或連接 Library")
         self.resize(680, 560)
         self.browse_button = QPushButton("選擇既有 Library…")
+        self.new_button = QPushButton("建立新 Library…")
+        self.initialize_button = QPushButton("確認建立…")
         self.template_combo = QComboBox()
         self.template_combo.setPlaceholderText("請明確選擇範本（不使用預設選取）")
         self.status_label = QLabel()
@@ -46,6 +52,8 @@ class SharedLibraryDialog(QDialog):
         self.close_button = QPushButton("關閉")
         layout = QVBoxLayout(self)
         layout.addWidget(self.browse_button)
+        layout.addWidget(self.new_button)
+        layout.addWidget(self.initialize_button)
         layout.addWidget(self.status_label)
         layout.addWidget(self.template_combo)
         layout.addWidget(self.details)
@@ -56,6 +64,8 @@ class SharedLibraryDialog(QDialog):
             actions.addWidget(button)
         layout.addLayout(actions)
         self.browse_button.clicked.connect(self._browse)
+        self.new_button.clicked.connect(self._browse_new)
+        self.initialize_button.clicked.connect(self._initialize)
         self.template_combo.currentIndexChanged.connect(self.refresh)
         self.save_button.clicked.connect(self._save)
         self.reload_button.clicked.connect(self._reload)
@@ -86,7 +96,10 @@ class SharedLibraryDialog(QDialog):
     def _new_available(self):
         state, controller = self.host.session.state, self.host.controller
         binding = state.binding
-        return (self._alive() and not self._confirming and self.host.selection_owner_available
+        init = self.host.initialization_observation
+        return (self._alive() and not self._confirming and not self._requesting_path
+            and self.host.selection_owner_available
+            and (init is None or init.phase is InitializationPhase.READY)
             and controller.naming_configuration is None
             and controller.naming_readiness is NamingReadiness.LEGACY_READY
             and controller.busy_task is BusyTask.NONE and state.pending is None
@@ -98,7 +111,8 @@ class SharedLibraryDialog(QDialog):
         c, h = self.host.controller, self.host
         return (self._attempt, h.session, h.session.state, c, c.input_revision, c.naming_generation,
                 c.naming_configuration, c.busy_task, h.candidate_preview,
-                h.connection_observation, self.template_combo.currentData())
+                h.connection_observation, self.template_combo.currentData(),
+                self._path_intent, self._path_source, h.initialization_observation)
 
     def _question(self, kind):
         text = {
@@ -108,6 +122,10 @@ class SharedLibraryDialog(QDialog):
                         "Extraction 保持本機設定，原 Legacy settings 不會刪除或覆寫。",
             "cancel": "取消連接流程不會撤銷已保存的 Binding；下次啟動仍可能自動啟用 Shared。"
                       "取消後可能需要重新啟動，不能直接重試保存。",
+            "initialize": "將在指定路徑建立新的 Shared Library，初始內容為正式 NamingLibrary()。"
+                          "不匯入本機設定、不自動選擇範本、不保存 Binding，也不立即改變目前工作配置。",
+            "cancel_initialize": "取消建立流程不代表 Library 一定不存在；已建立的 Library 不會刪除或撤銷。"
+                                 "不確定或未完成的結果請重新啟動後核對，不會自動重試。",
         }[kind]
         return QMessageBox.question(self, "確認共享命名操作", text,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -135,42 +153,144 @@ class SharedLibraryDialog(QDialog):
                                     + "。請核對目前狀態；不會自動重送。")
 
     def _browse(self):
+        self._pick_path(new=False)
+
+    def _browse_new(self):
+        self._pick_path(new=True)
+
+    def _pick_path(self, *, new):
         if not self._new_available():
             return
         checkpoint = self._checkpoint()
         self._confirming = True
         self.refresh()
         try:
-            path, _ = QFileDialog.getOpenFileName(self, "選擇既有 Shared Library", "", "JSON (*.json);;所有檔案 (*)")
+            if new:
+                path, _ = QFileDialog.getSaveFileName(self, "建立新 Shared Library", "", "JSON (*.json);;所有檔案 (*)",
+                    options=QFileDialog.Option.DontConfirmOverwrite)
+            else:
+                path, _ = QFileDialog.getOpenFileName(self, "選擇既有 Shared Library", "", "JSON (*.json);;所有檔案 (*)")
             valid = self._alive() and self._checkpoint() == checkpoint
         finally:
             self._confirming = False
             if isValid(self) and not self._completed:
                 self.refresh()
         if path and valid:
-            self.preview_path(path)
+            self.preview_path(path, new=new)
 
-    def preview_path(self, path):
+    def preview_path(self, path, *, new=False):
         """The file picker and tests share the same guarded Host entry."""
         if not self._new_available():
             return
+        controller, session = self._controller, self._session
+        checkpoint = (self._attempt, controller.input_revision, controller.naming_generation)
+        state = session.state
+        self._requesting_path = True
         try:
-            self.host.request_candidate_preview(path)
+            # Host notifications may run synchronously, including terminal delivery.
+            # No Preview gains this request's UI intent before admission returns.
+            self.refresh()
+            if (not self._alive() or session.state is not state
+                    or checkpoint != (self._attempt, controller.input_revision, controller.naming_generation)):
+                return
+            identity = self.host.request_candidate_preview(path)
+            preview = self.host.candidate_preview
+            current = session.state
+            request = preview.result.request if preview is not None and preview.result is not None else current.pending
+            if (self._alive() and checkpoint == (self._attempt, controller.input_revision, controller.naming_generation)
+                    and preview is not None and preview.intent_id == identity
+                    and preview.owner_id == self.host.owner_id and preview.session_id == id(session)
+                    and preview.path == current.library_path and preview.phase != "obsolete"
+                    and request is not None and request.operation_id == preview.operation_id
+                    and request.path == preview.path and request.binding_generation == current.binding_generation
+                    and request.draft_generation == current.draft_generation):
+                self._path_intent = "new" if new else "existing"
+                self._path_source = self._preview_source(preview)
+        except (ValueError, RuntimeError, NamingLibraryStoreError) as error:
+            self._failure(error)
+        finally:
+            self._requesting_path = False
+            if self._alive():
+                self.refresh()
+
+    def _preview_source(self, preview):
+        c, state = self._controller, self._session.state
+        return (preview.intent_id, preview.path, c.input_revision, c.naming_generation,
+                state.binding_generation, state.draft_generation)
+
+    def _initialize_available(self):
+        if not self._new_available() or self._path_intent != "new":
+            return False
+        state, preview = self.host.session.state, self.host.candidate_preview
+        return (self.host.connection_observation is None and preview is not None
+            and self._path_source == self._preview_source(preview)
+            and preview.phase == "ready" and preview.result is not None
+            and preview.result.request.binding_generation == state.binding_generation
+            and preview.result.request.draft_generation == state.draft_generation
+            and isinstance(preview.result.observation, MissingNamingLibrary)
+            and preview.result.observation is state.library
+            and state.library_path == preview.path and bool(state.outcomes)
+            and state.outcomes[-1] is preview.result)
+
+    def _initialize(self):
+        if not self._initialize_available():
+            return
+        preview = self.host.candidate_preview
+        if not self._confirmed("initialize"):
+            return
+        if not self._initialize_available() or self.host.candidate_preview != preview:
+            return
+        try:
+            self.host.request_library_initialization(preview.intent_id, confirm_initialize=True)
         except (ValueError, RuntimeError, NamingLibraryStoreError) as error:
             self._failure(error)
         if self._alive():
             self.refresh()
 
+    def _catalog_available(self, preview):
+        if self._requesting_path or preview is None or not preview.eligible:
+            return False
+        if self._path_intent == "existing":
+            return self._path_source == self._preview_source(preview)
+        init = self.host.initialization_observation
+        return (init is not None and init.phase is InitializationPhase.READY
+            and init.candidate_id == preview.intent_id and init.path == preview.path
+            and preview.loaded is not None and preview.loaded.token.path == init.path
+            and self.host.session.state.library is preview.loaded
+            and not self.host.session.state.reconciliations)
+
+    def _initialization_owns_operation(self):
+        """Match live request/child identity, never merely retained creation history."""
+        init, preview = self.host.initialization_observation, self.host.candidate_preview
+        if init is None or self.host.connection_observation is not None:
+            return False
+        pending = self.host.session.state.pending
+        return ((pending is not None and pending == init.request)
+            or (preview is not None and init.candidate_id == preview.intent_id
+                and preview.path == init.path and (pending is None
+                    or pending.operation_id == preview.operation_id))
+            or (pending is None and init.phase in (InitializationPhase.INITIALIZING, InitializationPhase.HANDOFF)))
+
+    def _cancel_current(self):
+        view = self.host.connection_observation
+        if view is not None:
+            self.host.cancel_library_connection(view.connection_id)
+        elif self._initialization_owns_operation():
+            self.host.cancel_library_initialization(self.host.initialization_observation.initialization_id)
+        else:
+            self.host.cancel_candidate_preview()
+
     def _save(self):
         if not self._new_available():
             return
         preview, selected = self.host.candidate_preview, self.template_combo.currentData()
-        if preview is None or not preview.eligible or selected is None:
+        if not self._catalog_available(preview) or selected is None:
             return
         if not self._confirmed("binding"):
             return
         current = self.host.candidate_preview
-        if not self._new_available() or current != preview or self.template_combo.currentData() != selected:
+        if (not self._new_available() or not self._catalog_available(current)
+                or current != preview or self.template_combo.currentData() != selected):
             return
         try:
             self.host.request_library_connection(current.intent_id, selected)
@@ -218,7 +338,12 @@ class SharedLibraryDialog(QDialog):
         if not self._alive() or self._confirming:
             return
         view = self.host.connection_observation
-        if view is None or view.phase in (SelectionPhase.ACTIVATED, SelectionPhase.OBSOLETE):
+        if view is None:
+            if self._initialization_owns_operation() and self._confirmed("cancel_initialize"):
+                self._cancel_current()
+                self.refresh()
+            return
+        if view.phase in (SelectionPhase.ACTIVATED, SelectionPhase.OBSOLETE):
             return
         if self._confirmed("cancel"):
             current = self.host.connection_observation
@@ -238,16 +363,15 @@ class SharedLibraryDialog(QDialog):
         self._attempt += 1
         if not self._alive(closing=True) or self._confirming:
             return
-        if self.host.session.state.pending is not None:
-            view = self.host.connection_observation
-            if view is not None:
-                self.host.cancel_library_connection(view.connection_id)
-            else:
-                self.host.cancel_candidate_preview()
+        init = self.host.initialization_observation
+        admitting = (init is not None and self._initialization_owns_operation()
+            and init.phase in (InitializationPhase.INITIALIZING, InitializationPhase.HANDOFF))
+        if self.host.session.state.pending is not None or admitting:
+            self._cancel_current()
             self.refresh()
             return  # Terminal delivery still owns the real outcome; close again afterwards.
         if self.host.connection_observation is None:
-            self.host.cancel_candidate_preview()
+            self._cancel_current()
         self._complete(result)
 
     def _complete(self, result):
@@ -273,12 +397,13 @@ class SharedLibraryDialog(QDialog):
             return
         h, state = self.host, self.host.session.state
         view, preview = h.connection_observation, h.candidate_preview
+        init = h.initialization_observation
         idle = state.pending is None and not self._confirming
         if self._error_state is not state:
             self.error_label.clear()
-        loaded = view.review_library if view else preview.loaded if preview else None
+        loaded = view.review_library if view else preview.loaded if self._catalog_available(preview) else None
         key = (("review", view.review_id) if view else
-               ("preview", preview.intent_id, preview.result) if preview else None)
+               ("preview", preview.intent_id, preview.result, loaded, self._path_intent) if preview else None)
         if key != self._source_key:
             blocker = QSignalBlocker(self.template_combo)
             self.template_combo.clear()
@@ -288,10 +413,33 @@ class SharedLibraryDialog(QDialog):
             self.template_combo.setCurrentIndex(self.template_combo.findData(view.selected_id) if view else -1)
             self._source_key = key
             del blocker
-        self.template_combo.setEnabled(self._new_available() and preview is not None and preview.eligible)
+        self.template_combo.setEnabled(self._new_available() and self._catalog_available(preview))
         selected = view.selected_id if view else self.template_combo.currentData()
         self.details.setPlainText(self._describe(loaded, selected) if loaded else "")
         lines = []
+        if init is not None:
+            lines.append(f"建立路徑：{init.path}")
+            lines.append({InitializationPhase.INITIALIZING: "正在建立 Library，等待 INITIALIZE terminal。",
+                InitializationPhase.HANDOFF: "Library 已建立；正在交接 fresh Candidate。",
+                InitializationPhase.LOADING_CANDIDATE: "Library 已建立；正在載入新的 Candidate Preview。",
+                InitializationPhase.READY: "建立流程已取得 fresh Preview。",
+                InitializationPhase.BLOCKED: "建立流程未完成。",
+                InitializationPhase.CREATED_INCOMPLETE: "Library 已建立，但 handoff 未完成。"}[init.phase])
+            if init.result is not None:
+                lines.append({Outcome.COMMITTED: "Library 已確認 COMMITTED；不會刪除或 rollback。",
+                    Outcome.NOT_COMMITTED: "Library 建立 NOT_COMMITTED；本操作未提交。",
+                    Outcome.UNKNOWN: "Library 建立 UNKNOWN，可能已建立；不得直接重試。"}[init.result.outcome])
+            if init.cancelled:
+                lines.append("已要求取消；真實 terminal outcome 仍會保留。")
+            if init.failure:
+                lines.append(f"建立／handoff 錯誤：{init.failure.code}（{init.failure.operation}）")
+            if init.phase in (InitializationPhase.BLOCKED, InitializationPhase.CREATED_INCOMPLETE):
+                lines.append("請重新啟動後核對指定路徑；本頁不提供 retry、discard、rebase 或 acknowledge。")
+            if view is None:
+                lines.append("Binding 尚未保存；目前工作配置尚未採用。")
+            lines.append(f"Session：{'pending' if state.pending else 'idle'}；"
+                         f"保留 Library draft：{'是' if state.library_draft else '否'}；"
+                         f"reconciliation：{len(state.reconciliations)}")
         if view:
             persisted = view.persisted_binding
             persisted_text = (persisted.binding.selected_template_id or "—") if isinstance(persisted, LoadedNamingBinding) else "—"
@@ -315,27 +463,37 @@ class SharedLibraryDialog(QDialog):
                 lines.append("有 stale／UNKNOWN 未解決結果：保存可能已發生；核對不證明原 SAVE 已提交，不能採用。")
         elif preview:
             lines.append(f"候選路徑：{preview.path}")
-            if state.pending:
+            if state.pending is not None and state.pending.operation_id == preview.operation_id:
                 lines.append("正在載入 Library…" if preview.phase != "obsolete" else "已要求取消，等待 LOAD terminal。")
+            elif init is not None and init.phase in (InitializationPhase.INITIALIZING,
+                    InitializationPhase.HANDOFF, InitializationPhase.BLOCKED, InitializationPhase.CREATED_INCOMPLETE):
+                lines.append("舊 Preview 不授權新的建立或連接；請核對上方建立狀態。")
             elif preview.failure:
                 lines.append(f"Library 讀取失敗：{preview.failure.code}")
             elif isinstance(preview.result.observation if preview.result else None, MissingNamingLibrary):
-                lines.append("Library 不存在；本版尚未提供建立功能。請選擇既有 Library。")
-            elif preview.eligible:
+                lines.append("Library 不存在；請獨立確認建立。" if self._path_intent == "new"
+                             else "Library 不存在；Existing 流程不會建立，請明確改用「建立新 Library…」。")
+            elif self._catalog_available(preview):
                 lines.append("Library Preview 已確認。請明確選擇範本，再保存連接。")
+            elif self._path_intent == "new" and preview.loaded is not None:
+                lines.append("目標已有 Library，不會覆寫；請明確改用「選擇既有 Library…」。")
             else:
                 lines.append("Preview 已過時或取消；請重新選擇來源。")
         else:
-            lines.append("選擇既有 Shared Library；不會自動匯入本機設定或建立檔案。")
+            lines.append("選擇既有 Shared Library，或明確建立新 Library；不會自動匯入本機設定。")
         self.status_label.setText("\n".join(lines))
         self.browse_button.setEnabled(self._new_available() and view is None)
-        self.save_button.setEnabled(self._new_available() and preview is not None
-            and preview.eligible and selected is not None and view is None)
+        self.new_button.setEnabled(self._new_available() and view is None)
+        self.initialize_button.setEnabled(self._initialize_available())
+        self.save_button.setEnabled(self._new_available() and self._catalog_available(preview)
+            and selected is not None and view is None)
         self.reload_button.setEnabled(idle and view is not None
             and view.phase not in (SelectionPhase.OBSOLETE, SelectionPhase.ACTIVATED)
             and h.controller.busy_task is BusyTask.NONE)
         self.adopt_button.setEnabled(self._adopt_available(view))
         self.later_button.setEnabled(idle and view is not None and view.phase is SelectionPhase.REVIEW_READY)
-        self.cancel_button.setEnabled(not self._confirming and view is not None
-            and view.phase not in (SelectionPhase.OBSOLETE, SelectionPhase.ACTIVATED))
+        self.cancel_button.setEnabled(not self._confirming and (
+            view is not None and view.phase not in (SelectionPhase.OBSOLETE, SelectionPhase.ACTIVATED)
+            or view is None and self._initialization_owns_operation()
+            and init is not None and (not init.cancelled or state.pending is not None)))
         self.close_button.setEnabled(not self._confirming)

@@ -550,7 +550,7 @@ There is no cross-file/Controller ACID transaction or automatic rollback.
 
 The existing Shared Selector/review/adoption guards are unchanged. A first
 connection cannot use `adopt_selection_sources()`; its dedicated Host API is
-described below. Initialize (5C) and existing-Library GUI (5D-1) are described below; creation GUI (5D-2), Shared A→B switching (5E), import,
+described below. Initialize (5C), existing-Library GUI (5D-1) and creation GUI (5D-2) are described below; Shared A→B switching (5E), import,
 cross-Library Manager lifecycle and source watching are not provided here.
 
 ## First Shared Adoption / restart safety — Slice 5B-2
@@ -620,7 +620,7 @@ its historical UNKNOWN outcome; that in-memory history is not persisted.
 ## Explicit new Library initialization — Slice 5C
 
 `request_library_initialization(missing_preview_id, *, confirm_initialize: bool)`
-is an owner-thread Host API, with no GUI entry yet. Only strict `True` authorizes
+is an owner-thread Host API, exposed by the Slice 5D-2 GUI below. Only strict `True` authorizes
 creation; `False` returns without ownership callbacks, mutation or IO. The UUID
 must identify this Host's current accepted **Missing** Candidate LOAD. Missing
 Previews remain ineligible for ordinary connection. Caller-supplied paths,
@@ -702,14 +702,68 @@ remain unchanged. Production creation/connection UI belongs to 5D; Shared A→B
 switching belongs to 5E. This is neither Legacy import nor full bidirectional mode
 switching, and the dev-only smoke launcher remains separate.
 
+## Production new-Library creation GUI — Slice 5D-2
+
+The same Window-owned `SharedLibraryDialog` adds **建立新 Library…** and
+**確認建立…**. Existing/New is only the user's path-picker intent, included in
+the modal checkpoint; operation state remains entirely in the Application Host.
+The Save picker uses `DontConfirmOverwrite`: it grants no overwrite permission.
+Every path first goes through the existing `request_candidate_preview()` LOAD.
+New intent accepts only a current accepted Missing observation for initialization;
+an existing valid file requires explicitly choosing Existing, while corrupt files
+are never repaired or overwritten. Existing + Missing never silently creates.
+
+The separate default-No confirmation explains the exact fixed `NamingLibrary()`
+seed, no local import, no implicit Template selection, no Binding Save and no
+current working-configuration change. Return from the modal rechecks the original
+Window/Host/Session/Controller state, input revision/generation, exact Preview,
+path intent and initialization projection. The handler calls only
+`request_library_initialization(missing_preview_id, confirm_initialize=True)`.
+The Host retains final admission and official no-replace Store semantics.
+
+The UI displays Initialize pending, COMMITTED/NOT_COMMITTED/UNKNOWN, handoff and
+child LOAD progress separately from Binding persistence and Controller Adoption.
+Only the current Host-correlated, eligible child Candidate (same UUID/path,
+accepted Library observation, no pending/reconciliation) supplies the New catalog.
+It shows actual LOAD content, including intervening external changes; the combo
+starts at `-1`. No GUI-generated LOAD or synthetic observation is used. Thereafter
+the unchanged 5D-1 Binding confirmation, Review and First Adoption flow applies.
+
+Cancel/ordinary pending Dialog close uses the actual current owner: Connection
+first, then the exact Initialize request/correlated child, otherwise ordinary
+Candidate cancellation. Admission/handoff close cancels and vetoes immediate
+closure. A retained historical Initialize cannot cancel a later independent
+Candidate or Binding SAVE. Window Close continues using the all-owner coordinator
+and Session cancellation; real COMMITTED/UNKNOWN outcomes remain accepted.
+Forced Dialog destruction leaves the long-lived Host/Runner ownership intact.
+
+Main Window may reopen initialization status even with a retained Library draft
+or reconciliation. This grants viewing only: it does not permit a new Initialize,
+discard/rebase, acknowledgement, retry or rollback. Failures/incomplete handoff
+show restart guidance; cancellation never deletes the created Library. Historical
+initialization alone does not lock Legacy working fields after the Dialog closes;
+the actual Controller/readiness and existing Connection guards remain authoritative.
+
+Windows manual acceptance is **pending**, separate from offscreen/native tests.
+After independent review, use a **new external workspace** (not the 5D-1 fixture)
+with isolated APPDATA/LOCALAPPDATA/TEMP set before Python/Qt starts. Begin with both
+Library and Binding missing; decline then accept creation. Verify the new Library
+exists while Binding does not, record its **H-created** SHA-256, and verify no
+Template preselection. Explicitly select `builtin.downloader`, confirm Binding
+Save, inspect Review, test Later/reopen, then independently confirm Adoption and
+restart Shared startup. Compare final Library hash with H-created and Legacy
+settings bytes with their initial baseline. Do not select media or run Rename/Undo.
+The intermittent Qt6Core `0xc0000005` crash remains **Unresolved**, not fixed by
+this GUI slice; no Release claim follows from passing tests or manual acceptance.
+
 ## Production existing-Library connection GUI — Slice 5D-1
 
 Main Window's **共享命名設定…** opens one nonblocking WindowModal
 `SharedLibraryDialog`, using the existing long-lived Application Host. The Dialog
 owns no Session, Runner, Store or operation history. Host projections and official
 admission remain authoritative; selected UI IDs and displayed diagnostics are not
-persistence or activation grants. No Initialize UI, Legacy import, Shared A→B or
-bidirectional mode switching is provided.
+persistence or activation grants. New Library creation is described in 5D-2 above;
+no Legacy import, Shared A→B or bidirectional mode switching is provided.
 
 Missing/Legacy startup with idle media may begin a first connection. Shared-ready
 continues using the existing Selector/Manager. An existing first-connection intent
@@ -719,7 +773,8 @@ unavailable or invalid startup Binding does not silently become Legacy.
 1. **選擇既有 Library…** uses a file picker and `request_candidate_preview()`.
    Show confirmed path, Template IDs/names/format and ordered raw Alias/Cleanup
    content. The ComboBox starts with no selection; built-in/default IDs are never
-   automatically selected. Missing/corrupt input cannot be saved or initialized.
+   automatically selected. Missing/corrupt input cannot be saved or initialized
+   through this Existing flow; creation requires the separate New path intent.
 2. **保存連接…** independently warns that persisted Binding can enable Shared at
    next startup even without current-session Adoption. After explicit confirmation,
    recheck the original Preview/selection/owner/input checkpoint, then call

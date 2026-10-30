@@ -233,7 +233,7 @@ class MainWindow(QMainWindow):
                 or self.controller.busy_task is not BusyTask.NONE):
             return False
         # Resume terminal/pending state without creating another operation owner.
-        if host.connection_observation is not None:
+        if host.connection_observation is not None or host.initialization_observation is not None:
             return True
         state, binding = host.session.state, host.session.state.binding
         return (self.controller.naming_readiness is NamingReadiness.LEGACY_READY
