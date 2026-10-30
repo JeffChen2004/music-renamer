@@ -550,7 +550,7 @@ There is no cross-file/Controller ACID transaction or automatic rollback.
 
 The existing Shared Selector/review/adoption guards are unchanged. A first
 connection cannot use `adopt_selection_sources()`; its dedicated Host API is
-described below. Initialize (5C), production GUI (5D), Shared A→B switching (5E), import,
+described below. Initialize (5C) is described below; production GUI (5D), Shared A→B switching (5E), import,
 cross-Library Manager lifecycle and source watching are not provided here.
 
 ## First Shared Adoption / restart safety — Slice 5B-2
@@ -616,3 +616,88 @@ Later or abandonment. Missing/corrupt Library or missing selected ID stays BLOCK
 with no fallback or default ID. A persisted file matching a previous UNKNOWN may
 also start normally, but cannot prove that previous write's ownership or change
 its historical UNKNOWN outcome; that in-memory history is not persisted.
+
+## Explicit new Library initialization — Slice 5C
+
+`request_library_initialization(missing_preview_id, *, confirm_initialize: bool)`
+is an owner-thread Host API, with no GUI entry yet. Only strict `True` authorizes
+creation; `False` returns without ownership callbacks, mutation or IO. The UUID
+must identify this Host's current accepted **Missing** Candidate LOAD. Missing
+Previews remain ineligible for ordinary connection. Caller-supplied paths,
+observations, documents and Template IDs are not accepted by this API.
+
+Admission binds the original Host/Session/Controller identities, Missing/Legacy
+Binding observation, Missing LOAD/result/path and both Session and Controller
+generations. Unread/unavailable/Shared Binding, drafts, pending work, unresolved
+outcomes, close/reservation, media work, stale/duplicate intents and wrong-thread
+calls reject before mutation. The admission guard precedes synchronous `changed`
+notification and ownership callbacks; final local checks are callback-free. An
+exception or ownership change cannot rebase the original intent onto newer state.
+
+The fixed seed is official `NamingLibrary()` (revision zero, built-in catalog,
+no custom Templates/Alias/Cleanup). Nothing is copied from Legacy or working
+configuration. The existing Session `set_library_draft()` / `initialize_library()`
+and background Runner invoke official Store no-replace initialization. Existing
+files, including corrupt files or a concurrent creator's document, are never
+overwritten. Initialization does not write Binding/local settings or change
+Controller configuration/readiness, Extraction, Undo or media snapshots.
+
+`initialization_observation` is an immutable point-in-time projection, not an
+authorization lease. It exposes initialization UUID/path, phase, correlated
+request, accepted Initialize terminal result, fresh Candidate UUID (if any),
+Store failure and cancellation. It retains only the latest bounded intent, using
+existing Session outcome/reconciliation history rather than a second history.
+Phases distinguish initializing, handoff, loading_candidate, ready, blocked and
+`created_but_handoff_incomplete`. A ready phase describes completed handoff;
+consumers must still request the current `candidate_preview` and check its current
+eligibility before connecting.
+
+Initialize results have dedicated routing, never Startup/Selection routing.
+True COMMITTED/NOT_COMMITTED/UNKNOWN results are delivered to Session even after
+Close, cancellation, owner replacement or a throwing ownership callback. Latest
+cancellation is captured **after** that callback and **before** accepting the
+terminal clears Session cancellation. Exceptions propagate; they cannot authorize
+a successor or overwrite newer Controller state. Synchronous submission rejection
+is terminal, whereas ambiguous accepted-then-throw submission retains real pending
+ownership/cancellation until terminal delivery. No write is automatically repeated.
+
+Only accepted COMMITTED with the original checkpoint still current may hand off:
+
+1. Verify that the exact clean committed draft still belongs to this Initialize.
+2. Call public `discard_draft(Resource.LIBRARY)`; advance only the expected Session
+   generation for this cleanup, never recapture newer Controller authorization.
+3. Use the existing Candidate Preview pipeline with a **new UUID**, correlated
+   before its synchronous notifications, and perform a real ordinary Library LOAD.
+4. Publish a new Preview only from that accepted LOAD. The Initialize observation
+   itself is never repackaged as a Preview and no default Template is selected.
+
+Public and initialization-owned Candidate requests share the same admission and
+dispatch implementation. The internal handoff associates the new child UUID before
+notification so cancellation cannot accidentally attach to a foreign Preview.
+Synchronous Initialize delivery defers this one bounded handoff until the admission
+guard releases; it introduces no timer, hidden retry or queue. While initializing
+or handing off, unrelated Preview requests cannot supersede the owned operation.
+After fresh Preview, only explicit Template ID → existing 5B Binding CAS → new
+Application-owned Review → explicit First Adoption may activate Shared.
+
+`cancel_library_initialization(initialization_id)` cancels only that initialization
+or its correlated child LOAD/admission. It never cancels a later Binding operation,
+rewrites a terminal result, rolls back publication or deletes a Library. Pending
+Close remains vetoed until terminal delivery. Accepted Close/cancel suppresses
+handoff, even when the Store actually committed.
+
+| Result / failure | State and recovery boundary |
+| --- | --- |
+| NOT_COMMITTED (`already_exists`, permission, timeout, etc.) | Retain failure and draft; no successor or blind retry. Auxiliary parents/sidecars may exist. |
+| UNKNOWN | Retain real result, draft and reconciliation; no Preview/acknowledgement/retry/delete. First version requires explicit later recovery/restart, not automatic resolution. |
+| COMMITTED, ownership/draft changed or cancelled | Library remains; report created-but-handoff-incomplete. Never discard newer draft or mutate newer Controller. |
+| COMMITTED, fresh LOAD failed/obsolete | Preserve original COMMITTED independently, report incomplete handoff; no connection/activation. |
+| Fresh Preview ready | Require explicit Template ID and existing 5B connection/Adoption. |
+| Later Binding CAS fails / Adoption Later or Cancel | Library remains; no automatic rollback. A saved Binding can still activate Shared on restart. |
+| Interruption/restart | Read actual persisted files through normal Startup. Missing Binding stays Legacy; saved valid Shared Binding may activate Shared. No prior UNKNOWN is promoted to COMMITTED. |
+
+No cross-file/Controller transaction or power-loss recovery is promised. Store
+Windows/local NTFS/path admission and persistent LockFileEx sidecar guarantees
+remain unchanged. Production creation/connection UI belongs to 5D; Shared A→B
+switching belongs to 5E. This is neither Legacy import nor full bidirectional mode
+switching, and the dev-only smoke launcher remains separate.

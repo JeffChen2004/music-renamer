@@ -12,14 +12,16 @@ from weakref import ref
 from PySide6.QtCore import QObject, QTimer, Signal
 from shiboken6 import isValid
 
-from music_renamer_core.naming_library import TemplateDefinition
-from music_renamer_core.naming_library_store import LibraryToken, LoadedNamingLibrary, NamingLibraryStore
+from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
+from music_renamer_core.naming_library_store import (
+    LibraryToken, LoadedNamingLibrary, MissingNamingLibrary, NamingLibraryStore,
+)
 from .controller import (
     ApplicationController, BusyTask, NamingConfigurationSnapshot, NamingReadiness,
 )
 from .naming_binding import LoadedNamingBinding, MissingNamingBinding, NamingBinding, NamingMode
 from .naming_session import (
-    NamingSession, NamingSessionError, Operation, Outcome, Reconciliation, Resource,
+    LibraryDraft, NamingSession, NamingSessionError, Operation, Outcome, Reconciliation, Resource,
     StoreFailure, StoreRequest, StoreResult,
 )
 from .naming_store_runner import ThreadPoolStoreRunner
@@ -130,6 +132,42 @@ class _ConnectionSource:
     binding: LoadedNamingBinding | MissingNamingBinding
 
 
+class InitializationPhase(Enum):
+    INITIALIZING = "initializing"
+    HANDOFF = "handoff"
+    LOADING_CANDIDATE = "loading_candidate"
+    READY = "ready"
+    BLOCKED = "blocked"
+    CREATED_INCOMPLETE = "created_but_handoff_incomplete"
+
+
+@dataclass(frozen=True, slots=True)
+class _InitializationIntent:
+    identity: UUID
+    source: _CandidateIntent
+    draft_generation: int
+    phase: InitializationPhase = InitializationPhase.INITIALIZING
+    draft: LibraryDraft | None = None
+    request: StoreRequest | None = None
+    result: StoreResult | None = None
+    candidate_id: UUID | None = None
+    cancelled: bool = False
+    failure: StoreFailure | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class InitializationObservation:
+    """Creation evidence, separate from a fresh Preview or connection grant."""
+    initialization_id: UUID
+    path: Path
+    phase: InitializationPhase
+    request: StoreRequest | None
+    result: StoreResult | None
+    candidate_id: UUID | None
+    failure: StoreFailure | None
+    cancelled: bool
+
+
 @dataclass(frozen=True, slots=True)
 class ConnectionObservation:
     """Persisted connection and reviewed source, never an Adoption grant."""
@@ -158,6 +196,13 @@ class _StartupRunner:
         if host is None:
             raise NamingSessionError("owner_unavailable")
         host._request = request
+        initialization = host._initialization
+        if (request.operation is Operation.INITIALIZE and initialization is not None
+                and initialization.phase is InitializationPhase.INITIALIZING
+                and initialization.request is None and host._admitting
+                and host.session.state.library_draft is initialization.draft
+                and request.path == initialization.source.path):
+            host._initialization = replace(initialization, request=request)
         if host._selection is not None and host._selection.connection is not None:
             host._selection = replace(host._selection, connection_request=request)
         if host._candidate_dispatching:
@@ -204,6 +249,7 @@ class NamingApplicationHost(QObject):
         self._candidate_request = None
         self._candidate_request_id = None
         self._candidate_dispatching = False
+        self._initialization = None
         self._closing = False
         self._close_reservation = None
         self.last_result = None
@@ -240,6 +286,9 @@ class NamingApplicationHost(QObject):
         if self.session.state.pending is None and self.session.state.outcomes:
             result = self.session.state.outcomes[-1]
             if result.request == self._request and result != self.last_result:
+                if self._initialization is not None and result.request == self._initialization.request:
+                    self._finish_initialization(result, accepted=True)
+                    return
                 if result.request == self._candidate_request:
                     self._finish_candidate_result(result, self.session.state.cancellation_requested)
                     return
@@ -256,6 +305,9 @@ class NamingApplicationHost(QObject):
         state = self.session.state
         if state.pending != result.request or result.request != self._request:
             return False
+        if self._initialization is not None and result.request == self._initialization.request:
+            self._finish_initialization(result)
+            return True
         if result.request == self._candidate_request:
             cancelled = state.cancellation_requested
             if not self.session.accept_result(result):
@@ -428,7 +480,16 @@ class NamingApplicationHost(QObject):
         One latest replacement may wait for the owned cancelled read's terminal
         delivery. No concurrent IO or unbounded queue is introduced.
         """
+        return self._request_candidate_preview(path)
+
+    def _request_candidate_preview(self, path, *, initialization=None):
+        if initialization is None and self._initialization is not None and self._initialization.phase in (
+                InitializationPhase.INITIALIZING, InitializationPhase.HANDOFF,
+                InitializationPhase.LOADING_CANDIDATE):
+            raise NamingSessionError("busy")
         self._source_idle(candidate_pending=True)
+        if initialization is not None and not self._initialization_current(initialization):
+            raise NamingSessionError("initialization_obsolete")
         state, controller = self.session.state, self.controller
         binding = state.binding
         if (not self._startup_completed or controller.naming_configuration is not None
@@ -448,6 +509,9 @@ class NamingApplicationHost(QObject):
             binding, state.binding_generation, state.draft_generation,
             controller.input_revision, controller.naming_generation, admitted)
         self._candidate = intent
+        if initialization is not None:
+            self._initialization = replace(initialization, candidate_id=intent.identity,
+                phase=InitializationPhase.LOADING_CANDIDATE)
         if state.pending is not None:
             self._admitting = True
             try:
@@ -509,6 +573,7 @@ class NamingApplicationHost(QObject):
                 # Keep real terminal evidence even if ownership validation raises.
                 if self._candidate is intent:
                     self._candidate = replace(intent, result=result, phase="obsolete")
+                self._finish_initialization_candidate(result, request_id)
                 raise
             # The external callback may replace intent/owner or accept Close.
             valid = (current and self._candidate_source_current(intent)
@@ -520,7 +585,19 @@ class NamingApplicationHost(QObject):
             # The old outcome is retained above. Only the latest explicit intent
             # may dispatch, using its ORIGINAL controller/binding checkpoint.
             self._dispatch_candidate()
-        self.changed.emit()
+        self._finish_initialization_candidate(result, request_id)
+        if isValid(self):
+            self.changed.emit()
+
+    def _finish_initialization_candidate(self, result, request_id):
+        initialization = self._initialization
+        if initialization is not None and initialization.candidate_id == request_id:
+            ready = (self._candidate is not None and self._candidate.identity == request_id
+                and self._candidate.phase == "ready" and not initialization.cancelled
+                and isinstance(result.observation, LoadedNamingLibrary))
+            self._initialization = replace(initialization,
+                phase=InitializationPhase.READY if ready else InitializationPhase.CREATED_INCOMPLETE,
+                failure=result.failure)
 
     def cancel_candidate_preview(self) -> None:
         if get_ident() != self._owner_thread:
@@ -550,6 +627,181 @@ class NamingApplicationHost(QObject):
             intent.request.operation_id if intent.request else None, result, loaded,
             loaded.library.available_templates if loaded else (),
             result.failure if result else None, eligible)
+
+    @property
+    def initialization_observation(self) -> InitializationObservation | None:
+        intent = self._initialization
+        if intent is None:
+            return None
+        return InitializationObservation(intent.identity, intent.source.path, intent.phase,
+            intent.request, intent.result, intent.candidate_id, intent.failure, intent.cancelled)
+
+    def _initialization_current(self, intent):
+        """Original checkpoint only. No ownership callbacks or generation rebasing."""
+        source, state, controller = intent.source, self.session.state, self.controller
+        return (isValid(self) and get_ident() == self._owner_thread
+            and self._initialization is intent and not intent.cancelled
+            and source.owner_id == self.owner_id and source.session_id == id(self.session)
+            and source.controller_id == id(controller) and self._candidate is source
+            and not self._closing and self._close_reservation is None
+            and self._startup_completed and controller.naming_configuration is None
+            and controller.naming_readiness is NamingReadiness.LEGACY_READY
+            and controller.busy_task is BusyTask.NONE
+            and controller.input_revision == source.revision
+            and controller.naming_generation == source.generation
+            and state.binding is source.binding
+            and state.binding_generation == source.binding_generation
+            and state.draft_generation == intent.draft_generation
+            and state.binding_draft is None and not state.reconciliations
+            and self._cancelled_admission != intent.identity)
+
+    def request_library_initialization(self, missing_preview_id: UUID, *,
+                                       confirm_initialize: bool) -> UUID | None:
+        """Explicit no-replace creation, never Binding persistence or activation."""
+        if get_ident() != self._owner_thread:
+            raise NamingSessionError("wrong_thread")
+        if type(confirm_initialize) is not bool:
+            raise TypeError("confirm_initialize must be bool")
+        if not confirm_initialize:
+            return None
+        if not isinstance(missing_preview_id, UUID):
+            raise NamingSessionError("missing_preview_required")
+        if self._admitting or self.session.state.pending is not None:
+            raise NamingSessionError("busy")
+        source, state = self._candidate, self.session.state
+        if (source is None or source.identity != missing_preview_id
+                or not self._candidate_source_current(source) or source.phase != "ready"
+                or source.result is None or not isinstance(source.result.observation, MissingNamingLibrary)
+                or source.result.observation is not state.library
+                or source.result.request != source.request or not state.outcomes
+                or state.outcomes[-1] is not source.result or state.library_path != source.path
+                or self._initialization is not None and self._initialization.source.identity == source.identity):
+            raise NamingSessionError("missing_preview_required")
+        intent = _InitializationIntent(uuid4(), source, state.draft_generation)
+        self._initialization = intent
+        self._admitting = True
+        try:
+            self.changed.emit()
+            current = self._owner_current()
+            if (not current or not self._initialization_current(intent)
+                    or self.session.state is not state):
+                raise NamingSessionError("initialization_obsolete")
+            self.session.set_library_draft(NamingLibrary())
+            intent = replace(intent, draft=self.session.state.library_draft,
+                draft_generation=self.session.state.draft_generation)
+            self._initialization = intent
+            self._recovery_timer.start()
+            self.session.initialize_library()
+            self._submission_terminal()
+        except Exception:
+            # Ambiguous submission stays owned until real terminal delivery.
+            current = self._initialization
+            if current is not None and current.identity == intent.identity:
+                if self.session.state.pending == current.request and current.request is not None:
+                    self.session.cancel()
+                self._initialization = replace(current, cancelled=True,
+                    phase=(InitializationPhase.CREATED_INCOMPLETE if current.result is not None
+                           and current.result.outcome is Outcome.COMMITTED else InitializationPhase.BLOCKED))
+            raise
+        finally:
+            self._admitting = False
+            if self._cancelled_admission == intent.identity:
+                self._cancelled_admission = None
+            if isValid(self):
+                if self.session.state.pending is None:
+                    self._recovery_timer.stop()
+                self.changed.emit()
+        self._handoff_initialization()
+        return intent.identity
+
+    def _finish_initialization(self, result, *, accepted=False):
+        intent, session = self._initialization, self.session
+        error = None
+        try:
+            owned = bool(self._owner_current())
+        except Exception as caught:
+            owned, error = False, caught
+        # Cancellation must be read after the last external callback and before
+        # Session.accept_result clears it. Terminal truth is recorded regardless.
+        state = session.state
+        cancelled = state.cancellation_requested or self._closing
+        current = (owned and self._initialization_current(intent)
+            and state.library_draft is intent.draft
+            and self._request == result.request and intent.request == result.request)
+        if not accepted and not session.accept_result(result):
+            return
+        if self._request == result.request:
+            self._request = None
+        latest = self._initialization
+        if latest is not None and latest.identity == intent.identity:
+            committed = result.outcome is Outcome.COMMITTED
+            draft = session.state.library_draft
+            clean = (committed and isinstance(result.observation, LoadedNamingLibrary)
+                and session.state.library is result.observation and draft is not None
+                and draft.library is result.observation.library
+                and draft.base_token == result.observation.token and draft.path == intent.source.path)
+            self._initialization = replace(latest, result=result, draft=draft if clean else latest.draft,
+                cancelled=latest.cancelled or cancelled,
+                phase=(InitializationPhase.HANDOFF if current and clean and not cancelled else
+                       InitializationPhase.CREATED_INCOMPLETE if committed else InitializationPhase.BLOCKED),
+                failure=result.failure)
+            self.last_result = result
+            self.delivery_failure = None
+        if isValid(self):
+            if self.session is session and session.state.pending is None:
+                self._recovery_timer.stop()
+            self.changed.emit()
+        if error is not None:
+            raise error
+        if not self._admitting:
+            self._handoff_initialization()
+
+    def _handoff_initialization(self):
+        intent = self._initialization
+        if intent is None or intent.phase is not InitializationPhase.HANDOFF:
+            return
+        state = self.session.state
+        if (not self._initialization_current(intent) or self._admitting
+                or state.pending is not None or state.library_draft is not intent.draft
+                or not state.outcomes or state.outcomes[-1] is not intent.result
+                or state.library is not intent.result.observation):
+            self._initialization = replace(intent, phase=InitializationPhase.CREATED_INCOMPLETE)
+            return
+        # Only our exact clean committed draft can be discarded. No callback
+        # occurs between this check, public discard, and checkpoint advancement.
+        self.session.discard_draft(Resource.LIBRARY)
+        intent = replace(intent, draft=None, draft_generation=self.session.state.draft_generation)
+        self._initialization = intent
+        try:
+            # The identical public Candidate pipeline; attach the child identity
+            # before its synchronous notifications, never synthesize a Preview.
+            self._request_candidate_preview(intent.source.path, initialization=intent)
+        finally:
+            current = self._initialization
+            if current is not None and current.identity == intent.identity:
+                candidate = self._candidate
+                if (current.phase is InitializationPhase.HANDOFF or candidate is None
+                        or candidate.identity != current.candidate_id or candidate.phase == "obsolete"):
+                    self._initialization = replace(current, phase=InitializationPhase.CREATED_INCOMPLETE)
+
+    def cancel_library_initialization(self, initialization_id: UUID) -> None:
+        if get_ident() != self._owner_thread:
+            raise NamingSessionError("wrong_thread")
+        intent = self._initialization
+        if intent is None or intent.identity != initialization_id:
+            raise NamingSessionError("initialization_required")
+        self._initialization = replace(intent, cancelled=True,
+            phase=(InitializationPhase.CREATED_INCOMPLETE if intent.result is not None
+                   and intent.result.outcome is Outcome.COMMITTED else InitializationPhase.BLOCKED))
+        if self._admitting and intent.request is None:
+            self._cancelled_admission = intent.identity
+        pending = self.session.state.pending
+        if pending is not None and (pending == intent.request or (
+                self._candidate_request_id == intent.candidate_id and intent.candidate_id is not None
+                and pending == self._candidate_request)):
+            self.session.cancel()
+        if intent.candidate_id is not None and self._candidate is not None and self._candidate.identity == intent.candidate_id:
+            self._candidate = replace(self._candidate, phase="obsolete")
 
     def _connection_current(self, intent):
         """Callback-free ownership; no requirement for an old Shared snapshot."""
@@ -1147,7 +1399,11 @@ class NamingApplicationHost(QObject):
         """
         if get_ident() != self._owner_thread:
             raise NamingSessionError("wrong_thread")
-        if self._admitting and self._selection is not None:
+        if (self._admitting and self._initialization is not None
+                and self._initialization.phase is InitializationPhase.INITIALIZING
+                and self._initialization.request is None):
+            self._cancelled_admission = self._initialization.identity
+        elif self._admitting and self._selection is not None:
             self._cancelled_admission = self._selection.identity
         elif self._admitting and self._candidate is not None:
             self._cancelled_admission = self._candidate.identity
@@ -1168,7 +1424,7 @@ class NamingApplicationHost(QObject):
             media_busy=self.controller.busy_task is not BusyTask.NONE)
 
     def _close_checkpoint(self, current):
-        return (self.session.state, self._closing, self._admitting, self._selection, self._candidate,
+        return (self.session.state, self._closing, self._admitting, self._selection, self._candidate, self._initialization,
                 self.controller.naming_generation, self.controller.input_revision,
                 self.controller.busy_task, current)
 
