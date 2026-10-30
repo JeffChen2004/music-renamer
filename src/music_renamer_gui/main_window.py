@@ -30,10 +30,11 @@ from music_renamer_core.naming_library_store import LoadedNamingLibrary
 from .alias_editor import ArtistAliasDialog
 from .controller import ApplicationController, BusyTask, NamingReadiness, PreflightDisposition
 from .naming_application import NamingApplicationHost, SelectionPhase
-from .naming_binding import LoadedNamingBinding, NamingMode, default_naming_binding_path
+from .naming_binding import LoadedNamingBinding, MissingNamingBinding, NamingMode, default_naming_binding_path
 from .naming_close import commit_naming_close
 from .naming_session import Operation, Outcome
 from .template_manager import TemplateManagerDialog, TemplateManagerHost
+from .shared_library_dialog import SharedLibraryDialog
 from .dialogs import DialogService, QtDialogService
 from .extraction_editor import ExtractionSettingsDialog
 from .format_editor import FilenameFormatEditor
@@ -85,6 +86,7 @@ class MainWindow(QMainWindow):
         self.naming_host = None
         self.manager_host = None
         self.manager_dialog = None
+        self.shared_library_dialog = None
         self._manager_runner = manager_runner
         self._manager_binding = None
         self._manager_notice = None
@@ -107,6 +109,7 @@ class MainWindow(QMainWindow):
         self.template_selector.setObjectName("shared_template_selector")
         self.template_selector.setPlaceholderText("共享範本尚未啟用")
         self.manager_button = QPushButton("管理範本…")
+        self.shared_library_button = QPushButton("共享命名設定…")
         self.adopt_button = QPushButton("採用已核對的 Library…")
         self.template_selection_status = QLabel()
         self.template_selection_status.setWordWrap(True)
@@ -145,6 +148,7 @@ class MainWindow(QMainWindow):
         selector_layout = QHBoxLayout()
         selector_layout.addWidget(QLabel("共享範本："))
         selector_layout.addWidget(self.template_selector, stretch=1)
+        selector_layout.addWidget(self.shared_library_button)
         selector_layout.addWidget(self.manager_button)
         selector_layout.addWidget(self.adopt_button)
         root_layout.addLayout(selector_layout)
@@ -178,6 +182,7 @@ class MainWindow(QMainWindow):
         self.template_edit.textChanged.connect(self._template_changed)
         self.template_selector.activated.connect(self._template_selection_requested)
         self.manager_button.clicked.connect(self._manager_requested)
+        self.shared_library_button.clicked.connect(self._shared_library_requested)
         self.adopt_button.clicked.connect(self._adoption_requested)
         self.scan_button.clicked.connect(self._preview_requested)
         self.alias_button.clicked.connect(self._artist_aliases_requested)
@@ -213,8 +218,60 @@ class MainWindow(QMainWindow):
     def _local_naming_editable(self) -> bool:
         return self.controller.naming_readiness is NamingReadiness.LEGACY_READY
 
+    def _connection_configuration_locked(self):
+        if self.shared_library_dialog is not None:
+            return True
+        return (self.naming_host is not None and self.controller.naming_configuration is None
+                and self.naming_host.connection_observation is not None)
+
+    def _shared_library_available(self):
+        host = self.naming_host
+        if (not isValid(self) or self._exit_accepted or self._close_in_progress
+                or self.shared_library_dialog is not None or self.manager_dialog is not None
+                or host is None or not host.selection_owner_available
+                or self.controller.naming_configuration is not None
+                or self.controller.busy_task is not BusyTask.NONE):
+            return False
+        # Resume terminal/pending state without creating another operation owner.
+        if host.connection_observation is not None:
+            return True
+        state, binding = host.session.state, host.session.state.binding
+        return (self.controller.naming_readiness is NamingReadiness.LEGACY_READY
+            and state.pending is None and not state.reconciliations
+            and state.binding_draft is None and state.library_draft is None
+            and (isinstance(binding, MissingNamingBinding) or isinstance(binding, LoadedNamingBinding)
+                 and binding.binding.mode is NamingMode.LEGACY_LOCAL))
+
+    def _shared_library_requested(self):
+        if not self._shared_library_available():
+            return
+        dialog = SharedLibraryDialog(self.naming_host, self)
+        self.shared_library_dialog = dialog
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.finished.connect(self._shared_library_finished)
+        dialog.destroyed.connect(self._shared_library_destroyed)
+        dialog.open()
+        dialog.refresh()
+        self.render_state()
+
+    def _shared_library_finished(self, result):
+        dialog = self.shared_library_dialog
+        self.shared_library_dialog = None
+        if dialog is not None and isValid(dialog):
+            dialog.deleteLater()
+        self.render_state()
+
+    def _shared_library_destroyed(self):
+        # A previous finished dialog may be destroyed after a new one opens.
+        if self.shared_library_dialog is not None and not isValid(self.shared_library_dialog):
+            self.shared_library_dialog = None
+            if isValid(self) and not self._exit_accepted:
+                self.render_state()
+
     def render_state(self) -> None:
         ui_state = self.controller.derive_ui_state()
+        connection_open = self.shared_library_dialog is not None
+        configuration_locked = self._connection_configuration_locked()
         folder_text = (
             "" if self.controller.selected_folder is None else str(self.controller.selected_folder)
         )
@@ -225,12 +282,12 @@ class MainWindow(QMainWindow):
             self.template_edit.setText(self.controller.template_text)
             del blocker
 
-        self.browse_button.setEnabled(ui_state.browse_enabled)
-        self.scan_button.setEnabled(ui_state.scan_enabled)
-        self.rename_button.setEnabled(ui_state.rename_enabled)
-        self.undo_button.setEnabled(ui_state.undo_enabled)
+        self.browse_button.setEnabled(ui_state.browse_enabled and not connection_open)
+        self.scan_button.setEnabled(ui_state.scan_enabled and not connection_open)
+        self.rename_button.setEnabled(ui_state.rename_enabled and not connection_open)
+        self.undo_button.setEnabled(ui_state.undo_enabled and not connection_open)
         self.alias_button.setEnabled(
-            self._local_naming_editable() and ui_state.alias_editor_enabled and self.alias_settings is not None
+            not configuration_locked and self._local_naming_editable() and ui_state.alias_editor_enabled and self.alias_settings is not None
         )
         self.alias_button.setToolTip(
             "共享／未就緒命名設定不可透過本機編輯器修改。"
@@ -239,7 +296,7 @@ class MainWindow(QMainWindow):
             else "藝人別名設定目前無法使用。"
         )
         self.title_cleanup_button.setEnabled(
-            self._local_naming_editable() and ui_state.alias_editor_enabled
+            not configuration_locked and self._local_naming_editable() and ui_state.alias_editor_enabled
             and self.title_cleanup_settings is not None
         )
         self.title_cleanup_button.setToolTip(
@@ -248,9 +305,9 @@ class MainWindow(QMainWindow):
             if self.title_cleanup_settings is not None
             else "標題清理設定目前無法使用。"
         )
-        self.format_editor.set_editor_enabled(ui_state.template_enabled)
+        self.format_editor.set_editor_enabled(ui_state.template_enabled and not configuration_locked)
         self.extraction_button.setEnabled(
-            ui_state.alias_editor_enabled and self.extraction_settings is not None
+            not configuration_locked and ui_state.alias_editor_enabled and self.extraction_settings is not None
         )
         self.extraction_button.setToolTip(
             "" if self.extraction_settings is not None else "標題擷取設定目前無法使用。"
@@ -270,12 +327,13 @@ class MainWindow(QMainWindow):
         )
         self._render_template_selector()
         self.manager_button.setEnabled(self._manager_available())
+        self.shared_library_button.setEnabled(self._shared_library_available())
         self.adopt_button.setEnabled(self._adoption_available())
         self._check_manager_context()
         self._drain_manager_review()
 
     def _template_selection_available(self) -> bool:
-        if (self._close_in_progress or self._exit_accepted or self.manager_dialog is not None
+        if (self._close_in_progress or self._exit_accepted or self.shared_library_dialog is not None or self.manager_dialog is not None
                 or self._manager_notice is not None or (self.manager_host is not None
                     and (self.manager_host.session.state.pending is not None
                          or self.manager_host.session.state.reconciliations))):
@@ -544,6 +602,8 @@ class MainWindow(QMainWindow):
             self.render_state()
 
     def _browse_folder(self) -> None:
+        if self.shared_library_dialog is not None:
+            return
         initial = (
             ""
             if self.controller.selected_folder is None
@@ -560,6 +620,8 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def _template_changed(self, text: str) -> None:
+        if self._connection_configuration_locked():
+            return
         self.controller.set_template_text(text)
         self.render_state()
 
@@ -567,6 +629,8 @@ class MainWindow(QMainWindow):
         self._start_scan()
 
     def _artist_aliases_requested(self) -> None:
+        if self._connection_configuration_locked():
+            return
         if not self._local_naming_editable() or self.alias_settings is None:
             return
         dialog = ArtistAliasDialog(
@@ -586,6 +650,8 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def _title_cleanup_requested(self) -> None:
+        if self._connection_configuration_locked():
+            return
         if not self._local_naming_editable() or self.title_cleanup_settings is None:
             return
         dialog = TitleCleanupDialog(
@@ -605,6 +671,8 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def _extraction_requested(self) -> None:
+        if self._connection_configuration_locked():
+            return
         if self.extraction_settings is None:
             return
         dialog = ExtractionSettingsDialog(
@@ -620,6 +688,8 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def _start_scan(self, *, preserve_message: bool = False) -> None:
+        if self.shared_library_dialog is not None:
+            return
         request = self.controller.begin_scan(preserve_message=preserve_message)
         if request is None:
             return
@@ -640,6 +710,8 @@ class MainWindow(QMainWindow):
         self.render_state()
 
     def _rename_requested(self) -> None:
+        if self.shared_library_dialog is not None:
+            return
         request = self.controller.begin_preflight()
         if request is None:
             self.render_state()
@@ -673,6 +745,10 @@ class MainWindow(QMainWindow):
             self.render_state()
             return
         allow_warnings = any(item.status is RenameStatus.WARNING for item in plan.items)
+        if self.shared_library_dialog is not None:
+            self.controller.cancel_preflight_confirmation(result.task_id)
+            self.render_state()
+            return
         execution_request = self.controller.begin_execution(
             result.task_id,
             allow_warnings=allow_warnings,
@@ -715,6 +791,8 @@ class MainWindow(QMainWindow):
         self._start_scan(preserve_message=True)
 
     def _undo_requested(self) -> None:
+        if self.shared_library_dialog is not None:
+            return
         request = self.controller.begin_undo()
         if request is None:
             self.render_state()
@@ -748,11 +826,19 @@ class MainWindow(QMainWindow):
         self._start_scan(preserve_message=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._exit_accepted:
+            event.accept()
+            return
         if self._close_in_progress:
             event.ignore()
             return
         self._close_in_progress = True
         try:
+            connection = self.shared_library_dialog
+            if connection is not None and connection.close_in_progress:
+                connection.invalidate_confirmation()
+                event.ignore()
+                return
             if self.manager_dialog is not None and self.manager_dialog.close_in_progress:
                 event.ignore()
                 return
@@ -768,6 +854,11 @@ class MainWindow(QMainWindow):
                     self.dialog_service.show_operation_in_progress(self, self.controller.busy_task)
                 return
             dialog = self.manager_dialog
+            if connection is not None:
+                connection.reject()
+                if self.shared_library_dialog is not None:
+                    event.ignore()
+                    return
             if dialog is not None:
                 dialog.reject()  # existing dirty/UNKNOWN consent, not direct Session bypass
                 if self.manager_dialog is not None:

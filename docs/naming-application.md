@@ -550,7 +550,7 @@ There is no cross-file/Controller ACID transaction or automatic rollback.
 
 The existing Shared Selector/review/adoption guards are unchanged. A first
 connection cannot use `adopt_selection_sources()`; its dedicated Host API is
-described below. Initialize (5C) is described below; production GUI (5D), Shared A→B switching (5E), import,
+described below. Initialize (5C) and existing-Library GUI (5D-1) are described below; creation GUI (5D-2), Shared A→B switching (5E), import,
 cross-Library Manager lifecycle and source watching are not provided here.
 
 ## First Shared Adoption / restart safety — Slice 5B-2
@@ -701,3 +701,86 @@ Windows/local NTFS/path admission and persistent LockFileEx sidecar guarantees
 remain unchanged. Production creation/connection UI belongs to 5D; Shared A→B
 switching belongs to 5E. This is neither Legacy import nor full bidirectional mode
 switching, and the dev-only smoke launcher remains separate.
+
+## Production existing-Library connection GUI — Slice 5D-1
+
+Main Window's **共享命名設定…** opens one nonblocking WindowModal
+`SharedLibraryDialog`, using the existing long-lived Application Host. The Dialog
+owns no Session, Runner, Store or operation history. Host projections and official
+admission remain authoritative; selected UI IDs and displayed diagnostics are not
+persistence or activation grants. No Initialize UI, Legacy import, Shared A→B or
+bidirectional mode switching is provided.
+
+Missing/Legacy startup with idle media may begin a first connection. Shared-ready
+continues using the existing Selector/Manager. An existing first-connection intent
+may reopen its status/review UI without starting another Store operation. Unread,
+unavailable or invalid startup Binding does not silently become Legacy.
+
+1. **選擇既有 Library…** uses a file picker and `request_candidate_preview()`.
+   Show confirmed path, Template IDs/names/format and ordered raw Alias/Cleanup
+   content. The ComboBox starts with no selection; built-in/default IDs are never
+   automatically selected. Missing/corrupt input cannot be saved or initialized.
+2. **保存連接…** independently warns that persisted Binding can enable Shared at
+   next startup even without current-session Adoption. After explicit confirmation,
+   recheck the original Preview/selection/owner/input checkpoint, then call
+   `request_library_connection()`. SAVE and subsequent Application Library LOAD
+   have separate progress states. Neither changes working values automatically.
+3. **採用工作配置…** uses the current Connection Review UUID and a second explicit
+   confirmation covering replacement of Template/Alias/Cleanup, local Extraction
+   preservation and unchanged Legacy files. It calls `adopt_library_connection()`,
+   never the older Shared-only `adopt_selection_sources()` or Controller setters.
+   Token changes require checking the newly reviewed content. UNKNOWN/readback
+   without original accepted COMMITTED cannot enable Adoption.
+
+**稍後採用** (or ordinary idle close) closes only the UI and retains the Host Review.
+Reopening reconstructs current status; it does not resubmit a write. **取消連接流程…**
+is a separate warned action calling Host cancellation: saved Binding is not rolled
+back, the intent may no longer be recoverable in-session, and restart may be needed.
+Pending Dialog close requests cancellation and stays open for real terminal delivery;
+COMMITTED/UNKNOWN is never rewritten as NOT_COMMITTED. A later close may dismiss
+the UI after terminal delivery. Forced QObject destruction cannot erase the Host's
+pending ownership, accepted outcomes or reconciliation.
+
+Confirmation/file-picker guards precede nested event processing. Duplicate handlers
+are rejected; modal return rechecks Window/Host/Controller/Session identities, exact
+state/projection, IDs, selected item and revision/generation. Window Close vetoes
+active confirmation and invalidates its attempt. Idle Window Close may dismiss the
+Dialog and then use the existing all-owner Close Coordinator; accepted exit is
+idempotent. Pending Store/media and unresolved-result exit policies still apply.
+Bound QObject slots and finished/disconnect/deleteLater cleanup avoid retaining
+dead UI callbacks. The Host remains a Window owner, never a child of this Dialog.
+
+While the Dialog is open, incompatible media/configuration actions are disabled
+and their Window handlers reject calls. After Later or a failed/abandoned first
+connection, working configuration remains read-only until Adoption/restart; the
+GUI never restores Legacy readiness to conceal persisted Binding. Undo records
+are retained. Outside the Dialog, independent Undo eligibility remains controlled
+by Controller; newer inputs can invalidate a retained Review without reauthorizing
+it. Existing Shared-only Selector/Manager/Adoption guards are not relaxed.
+
+**重新核對來源** invokes only `reload_connection_sources()` for a supported current
+intent. It is not retry Save, draft discard/rebase, path switching or reconciliation
+acknowledgement. NOT_COMMITTED/stale/UNKNOWN, committed-but-review-failed and obsolete
+flows show separate outcomes and restart guidance. Fixing a missing selected ID
+requires fixing the source and a legitimate new review, not default fallback.
+
+### Isolated Windows acceptance checklist
+
+Use the production `app.main()` in a process with a fresh **external** temporary
+APPDATA and an existing fixture Library. Do not use the dev Shared smoke setup:
+it pre-creates Shared Binding and therefore bypasses the first-connection flow.
+Never select real media folders or invoke Rename/Undo for this acceptance.
+
+- Missing Binding starts Legacy; entry opens one Dialog.
+- Preview has no preselected ID; choose an explicit Template and inspect Rules.
+- Decline Binding confirmation: no Save or working-value change.
+- Confirm Binding: visible SAVE/LOAD progress, saved vs reviewed vs active distinction.
+- Later/reopen retains Review; a separate confirmation adopts the full configuration.
+- Close/cancel and UNKNOWN preserve real outcomes; no automatic rollback/retry.
+- Adoption enables the existing Shared Selector/Manager.
+- Restart after saved Binding follows the real file, including after Later.
+- Compare fixture Library and Legacy settings bytes; they must remain unchanged.
+
+Offscreen/native Store tests are separate from interactive Windows acceptance.
+Pending timing and Undo preservation are covered with controlled Runner/model
+fixtures; they do not imply real media mutation or manual Undo verification.
