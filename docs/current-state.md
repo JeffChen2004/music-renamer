@@ -1,6 +1,6 @@
 # Music Renamer — Current State
 
-狀態快照：2026-10-31；檢查基準為 `88aabae921a1ecfa80b9bd28115710c58a451108`（`main`）。這是新對話的壓縮上下文，不是 changelog、roadmap 或新的實作授權。已確認事實以本輪 source／contracts／Git 查核為據；歷史驗收另行標示，建議工作不等於授權。開始工作前仍需重新確認 Git 狀態；本文件不取代 authoritative references。
+狀態快照：2026-10-31；D1 文件對齊基準為 `094b9497b7b51cc592e13b680148bd83ad439448`（`main`）。這是新對話的壓縮上下文，不是 changelog、roadmap 或新的實作授權。已確認事實以 source／contracts／Git 查核為據；歷史驗收另行標示，建議工作不等於授權。開始工作前仍需重新確認 Git 狀態；本文件不取代 authoritative references。
 
 ## 1. Purpose
 
@@ -151,7 +151,7 @@ Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extrac
 
 ## 8. Current Work
 
-**已確認事實：** 5A／5B-1／5B-2／5C／5D-1／5D-2 均已本地提交，Host-level 與兩條正式 GUI First Connection 流程完成。5D 獨立 Review、修復與 Windows 人工驗收已完成，驗收數據為歷史回報（§10）。目前沒有未提交功能修改；本輪唯一工作是 `docs/current-state.md` 的未提交刷新。5E 尚未開始，需先 Read-only Audit；Library Switching／Legacy Recovery 未被本次完成狀態涵蓋。Downloader integration 是未來獨立跨 repository 工作，本輪未核對另一 checkout。
+**已確認事實：** 5A／5B-1／5B-2／5C／5D-1／5D-2 均已本地提交，Host-level 與兩條正式 GUI First Connection 流程完成。5D 獨立 Review、修復與 Windows 人工驗收已完成，驗收數據為歷史回報（§10）。Slice 5D 專案快照已於 `094b9497b7b51cc592e13b680148bd83ad439448` 提交，沒有未提交功能修改。目前優先 **Distribution Readiness**；本輪僅進行 D1 兩份文件的 narrow fix，尚未修復安裝 metadata 或實作打包。5E 暫緩、尚未開始，日後須另行授權 Read-only Audit；Library Switching／Legacy Recovery 不屬於已完成的 First Connection。Downloader integration 是未來獨立跨 repository 工作，本輪未核對另一 checkout。
 
 ## 9. Recent Decisions
 
@@ -162,13 +162,13 @@ Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extrac
 - Library definitions/default、app-local selected ID、session working text 分開；Library Save、Binding Save、Review、Adoption 各有獨立語意，不是 save-all transaction。
 - Shared Template/Alias/Cleanup 共用一份 Library draft 與完整文件 CAS；Library Save 不 activation，Binding CAS Save 亦不代表當次 Controller 已 Adoption。
 - Shared-first，保留 Missing／Legacy Startup 相容。首次 Adoption 明確確認替換整份工作命名配置，沒有 Legacy Import；已保存 Binding 可在下次 Startup 自動啟用 Shared。UNKNOWN reconciliation 不證明原 SAVE COMMITTED。
-- 5C／5D 已完成；下一候選是 5E Shared A→B 的 Read-only Audit，並保留 native crash／packaging 的獨立評估。不規劃完整 Legacy↔Shared 雙向切換，Legacy Import Wizard 不是近期目標；dev setup 與既有純 conversion primitives 不替代正式首次啟用流程或授權後續功能。
+- 5C／5D 已完成；目前優先文件／安裝一致性與 Distribution Readiness，5E 暫緩。Native crash／packaging 仍需獨立評估。不規劃完整 Legacy↔Shared 雙向切換，Legacy Import Wizard 不是近期目標；dev setup 與既有純 conversion primitives 不替代正式首次啟用流程或授權後續功能。
 - 新 extraction pattern 先收集 positive/negative samples；不因單一 observation 放寬規則，亦不自動 logging/telemetry。
 - Project context 入口由 `AGENTS.md` 規定：substantial planning / implementation 前閱讀本 snapshot 與相關 architecture / contract 文件。Snapshot 不高於 AGENTS、explicit contracts、source code 或 tests；遇到 stale/conflicting 資訊應回報，不默認它正確。
 
 ## 10. Repository Health
 
-**本輪查核：** 更新前 working tree clean、index 空；只讀核對 source／contracts／Git、版本 metadata、隔離驗收 JSON/hash 與 dump 存在性。**未執行測試或 collection**，不以舊 collection 推定目前 suite 規模。
+**歷史查核：** Slice 5D 快照刷新時 working tree clean、index 空，曾只讀核對 source／contracts／Git、版本 metadata、隔離驗收 JSON/hash 與 dump 存在性。該次與本次 D1 均**未執行測試或 collection**，不以舊 collection 推定目前 suite 規模。
 
 **歷史紀錄（實作／Reviewer／使用者已驗收回報；非本輪重跑）：**
 
@@ -177,13 +177,13 @@ Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extrac
 | 5D-1 / `a40f304` | Implementation 最終 700 passed；Independent Review 回報 137 passed（執行結果，非唯一 case 總數）。 | 使用者 A–K 11/11 PASS；Existing Library Binding／Restart／Library 與 Legacy hash 核對完成。 |
 | 5D-2 / `88aabae` | Narrow Fix 最終 762 passed；Independent Narrow Re-review 370 passed（含 13 個 narrow regressions）；原 Medium Finding CLOSED。 | 使用者 A–L 12/12 PASS；Initial／Created／Connected 三階段檢查通過，H-created 與最終 Library SHA-256 相同，Legacy bytes 保留。 |
 
-歷史安全回歸使用隔離設定/temp、`-B`、停用 pytest cache、offscreen Qt；**不是含媒體的 Full Suite**。GUI 人工 PASS 與 disk observation 是不同證據：hash／Binding 不能證明 live Controller Adoption 或零 IO。5D-2 的 `created.json` 記錄先建立 Library、Binding 尚 missing；本輪只讀核對其 H-created `e223e28375865c17398519736fa602ec9d39117b9b2480be518fdff501ca0810` 與現有 Library 相同，Legacy hash 仍為 `079c5b5d8170670c7e2ad1650d28813d5e09311dcfb5cb4e5278655dd346d6d6`，Binding 為 shared／本次隔離 path／`builtin.downloader`。來源：外部 `MusicRenamer-5D2-20261030-d75428b3` 驗收工作區；本輪不重演 GUI。
+歷史安全回歸使用隔離設定/temp、`-B`、停用 pytest cache、offscreen Qt；**不是含媒體的 Full Suite**。GUI 人工 PASS 與 disk observation 是不同證據：hash／Binding 不能證明 live Controller Adoption 或零 IO。5D-2 的 `created.json` 記錄先建立 Library、Binding 尚 missing；前次快照只讀核對其 H-created `e223e28375865c17398519736fa602ec9d39117b9b2480be518fdff501ca0810` 與當時 Library 相同，Legacy hash 為 `079c5b5d8170670c7e2ad1650d28813d5e09311dcfb5cb4e5278655dd346d6d6`，Binding 為 shared／該次隔離 path／`builtin.downloader`。來源：外部 `MusicRenamer-5D2-20261030-d75428b3` 驗收工作區；本輪不重演 GUI。
 
 較早 5B-2 Review 的 535 passed（64 個 First Adoption cases，含 10 個 native Store／Restart）與 3 個 public-API probes 為歷史證據，對應 `1802f63`；不與後續集合相加計算唯一 cases。永久 tests 見 §14。
 
-**未知／待確認 — Native Crash：** `Qt6Core.dll 6.11.2.0`、exception `0xc0000005`，分類仍為 **Unresolved Intermittent Native Crash**；根因未確認，5D-1／5D-2 自動與人工通過不代表 Fixed。原發生於 Runner 測試的 Qt event loop；本輪確認原 dump 仍存在（4,047,181 bytes），5D-1 外部驗收的 `crash-evidence.json` 仍保留 Event 1000/1001、時間與 dump hash 紀錄；未重新讀取 Windows Event Log 或分析 dump，也未搬移／刪除／上傳。
+**未知／待確認 — Native Crash：** `Qt6Core.dll 6.11.2.0`、exception `0xc0000005`，分類仍為 **Unresolved Intermittent Native Crash**；根因未確認，5D-1／5D-2 自動與人工通過不代表 Fixed。原發生於 Runner 測試的 Qt event loop；前次只讀查核確認原 dump 存在（4,047,181 bytes），5D-1 外部驗收的 `crash-evidence.json` 保留 Event 1000/1001、時間與 dump hash 紀錄。本輪不重新查核或操作 dump／Windows Event Log。
 
-**已確認差異／影響待評估 — Editable Metadata Drift：** `pyproject.toml` source version `0.5.0`，repository `.venv` 的 `music-renamer-core` distribution metadata 仍為 `0.2.0`；本輪只讀 introspection 再確認 Core／GUI imports 指向本 checkout，PySide6 為 `6.11.2`。隔離 GUI launcher 已核對 source imports／hashes；對正式安裝／封裝的影響尚未評估，不視為已解決。本輪未更動 dependencies、安裝環境或版本。
+**已確認差異／影響待評估 — Editable Metadata Drift：** `pyproject.toml` source version `0.5.0`；Distribution Readiness Audit 確認 `.venv` 舊 `0.2.0.dist-info` 與 `src` 的 `0.5.0.egg-info` 同時可見，版本查詢先解析到舊 metadata，Core／GUI runtime imports 則指向目前 checkout，並非正在使用舊 Runtime。PySide6 為 `6.11.2`，隔離 GUI launcher 已核對 source imports／hashes。Audit 亦確認 cached `SOURCES.txt` stale、尚無獨立 Windows distribution；未驗證 fresh wheel，不能據此宣稱 wheel 必然缺包。安裝／封裝影響與修復仍待後續授權；本輪不更動 dependencies、安裝環境或版本。
 
 主要測試群組涵蓋 metadata/container compatibility、template/optional/derived contracts、normalization/resolution/extraction conflicts、Planner errors/collisions/dependencies、identity/preflight、Rename/Undo failure recovery，以及 GUI stale results/settings/provenance/copy。參考檔案見末節。
 
@@ -191,7 +191,7 @@ Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extrac
 
 ## 11. Git / Release State
 
-- **已確認事實：** Branch `main`；HEAD `88aabae921a1ecfa80b9bd28115710c58a451108`，`feat(gui): add new shared library initialization flow`。Slice 4 與以下 5A–5D 均已本地提交；5D-2 為單一本地 Commit，未另建功能 Tag／Release。
+- **已確認事實：** Branch `main`；D1 開始時 HEAD `094b9497b7b51cc592e13b680148bd83ad439448`，`docs: refresh project state after shared GUI milestone`。功能基準仍為 `88aabae921a1ecfa80b9bd28115710c58a451108`；Slice 4 與以下 5A–5D 均已本地提交，未另建功能 Tag／Release。
 - 5A（Git history 核對）：`90abd0e6ff7b7ef1e9185025ca8b0bbf5fa2cc4d` — `feat(gui): add read-only shared library candidate preview`。
 - 5B-1：`cd5b823ac1d4aa8b07548288770cbc7d783d02be` — `feat(gui): add shared library connection and binding review`。
 - 5B-2：`1802f63aaef276edb0621c9f688e0c458b98d77a` — `feat(gui): add first shared library connection adoption`。
@@ -202,13 +202,12 @@ Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extrac
 - 最新既有 release tag `v0.5.0` 為 annotated，resolves to `d810e67d21f854a142bae005811ee21c074e0956`，`Prepare Music Renamer v0.5.0`；tag message：`Music Renamer v0.5.0`。Development HEAD 在此 tag 之後，不能把 README 的 release scope 當成全部 HEAD 能力。
 - 既有 `v0.2.0`、`v0.3.0`、`v0.4.0` 亦為 annotated tags。此節是目前定位，不重述版本歷史；remote publication 不由本地 tag 存在推定。
 - 本次功能的提交紀錄為 local-only、未 Push／Tag／Release；本輪 `git remote -v` 與 remote-tracking refs 為空，沒有 Git 網路或發布系統查核，不推定新的遠端 Release。
-- 本次 refresh 開始前 clean；完成後只修改 `docs/current-state.md`，index 空，文件保持 uncommitted。未建立 commit/tag 或 push；開始新工作前重新核對。
+- Slice 5D 快照刷新已於 `094b9497b7b51cc592e13b680148bd83ad439448` 提交。D1 開始前 clean；本輪僅 `docs/current-state.md`、`docs/naming-application.md` 文件修改未提交，index 空，沒有未提交功能修改。未建立 commit/tag 或 push；開始新工作前重新核對。
 
 ## 12. Open Questions
 
 - 5E 的 Shared A→B ownership、Manager dirty draft、候選 path／相同 Template ID、Binding CAS／UNKNOWN、Review／Adoption 與 close 政策需先 Read-only Audit；尚無實作授權。通用 Legacy Recovery 與完整雙向切換不因 First Connection 完成而自動納入。
 - Native crash 的來源、觸發條件與 stability 證據，以及 editable metadata drift 對安裝／封裝的影響待有界分析（§10）；不得以重新跑到 PASS 或臨時 reinstall 取代調查。
-- `docs/naming-application.md` 的 5D-2 manual acceptance 段落仍寫 pending；這是驗收前留下的文件狀態，與本輪使用者提供的 12/12 PASS 不一致。本次只在快照記錄差異，未修改正式 contract；其餘 source／ownership 契約仍適用。
 - 五筆 observations 的精確 source/channel、additional samples、negative samples 與使用者期望仍需補齊；不視為 accepted rules。
 - Metadata schema §16 / §17 保存 schema 撰寫當時的 M4A validation 與 Core v0.1 scope；README / tests 描述較新現況。這是帶明確時間限定的舊狀態段落，不能用來判定目前只支援 dry-run 或 M4A 尚未驗證。是否另行更新該文件的歷史狀態段落，尚未授權；本次不修改或重新定義 contract。
 - README v0.5.0 的「只有兩種 extraction／不支援 Cover」不代表 development HEAD：Core 已有 opt-in Exact Cover，GUI 仍只有兩個 toggles。Library/Binding 等文件的 Slice 1 開頭亦為分層／當時範圍說明，不能用來否定後續 GUI wiring。
@@ -217,11 +216,10 @@ Local `ApplicationSettings` 仍為 schema v3，保存 Alias、Cleanup 與 Extrac
 
 **建議／尚未開始，需另行授權：**
 
-1. **5E Shared Library A→B Switching — Read-only Audit**，先釐清 §12 的 ownership／失敗恢復邊界，再決定實作範圍。
-2. Native crash 的有界分析與穩定性驗證，保留既有 fault evidence。
-3. Editable install metadata／packaging 一致性檢查，不預設必須升級或重新安裝。
-4. Windows 使用體驗與實際使用者交付準備；不把 local Commit 視為 Release 核准。
-5. Downloader 跨 repository integration／E2E，未來獨立規劃；若進入兩端修改或 E2E，先切換至可寫入兩個 repositories 的 Codex Workspace。本輪未核對 Downloader checkout。
+1. **Distribution Readiness：** D1 先完成文件一致性修正／驗收；後續才依獨立授權處理安裝 metadata、正常安裝／啟動驗證與 Packaging Read-only Audit，不立即打包或升版。
+2. Native crash 的有界分析與穩定性驗證，保留既有 fault evidence；Windows 使用體驗與使用者交付仍需準備，不把 local Commit 視為 Release 核准。
+3. **5E Shared Library A→B Switching 暫緩**；日後若恢復，先做 §12 的 Read-only Audit，不視為已開始。
+4. Downloader 跨 repository integration／E2E，未來獨立規劃；若進入兩端修改或 E2E，先切換至可寫入兩個 repositories 的 Codex Workspace。本輪未核對 Downloader checkout。
 
 ## 14. Authoritative References
 

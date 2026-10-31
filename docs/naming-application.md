@@ -227,11 +227,11 @@ draft/Save/Review/Adoption workflow, not the local editors.
 
 ## Deferred boundaries
 
-General Binding recovery UI remains deferred.
+General Binding recovery UI and Shared Library A→B switching remain deferred.
 Shared Alias/Cleanup editing is provided by the Manager. Shared-first initialization
-and connection remain future work beyond the read-only Slice 5A seam below; a
-Legacy import wizard and full bidirectional mode switching are not planned in this
-scope. Existing Core, Stores, Binding schema, local
+and first connection are provided by the Slice 5C/5D flows below; this does not
+complete every Library lifecycle operation. Legacy import and full bidirectional
+Legacy/Shared mode switching are not provided. Existing Core, Stores, Binding schema, local
 settings v3 and media mutation semantics are unchanged.
 
 ## Template Manager integration foundation — 3B-3B2a
@@ -744,8 +744,16 @@ show restart guidance; cancellation never deletes the created Library. Historica
 initialization alone does not lock Legacy working fields after the Dialog closes;
 the actual Controller/readiness and existing Connection guards remain authoritative.
 
-Windows manual acceptance is **pending**, separate from offscreen/native tests.
-After independent review, use a **new external workspace** (not the 5D-1 fixture)
+Historical Windows manual acceptance: **5D-2 A–L 12/12 PASS**; the earlier
+5D-1 A–K acceptance separately recorded **11/11 PASS**. The 5D-2 disk checks
+passed Initial (Library/Binding missing), Created (Library exists, Binding missing,
+H-created recorded), and Connected (Binding mode `shared`, selected ID
+`builtin.downloader`). Final Library SHA-256 matched H-created; Legacy settings
+bytes were unchanged. Manual GUI observations, disk persistence evidence and
+automated offscreen/native tests are separate: hashes do not prove live Controller
+Adoption, and these historical results are not a new test run.
+
+Reverification procedure: use a **new external workspace** (not the 5D-1 fixture)
 with isolated APPDATA/LOCALAPPDATA/TEMP set before Python/Qt starts. Begin with both
 Library and Binding missing; decline then accept creation. Verify the new Library
 exists while Binding does not, record its **H-created** SHA-256, and verify no
