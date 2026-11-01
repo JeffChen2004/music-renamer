@@ -105,10 +105,20 @@ class MainWindow(QMainWindow):
         self.browse_button = QPushButton("瀏覽…")
 
         self.format_editor = FilenameFormatEditor()
+        self.working_format_status = QLabel()
+        self.working_format_status.setObjectName("working_format_status")
+        self.working_format_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.working_format_status.setWordWrap(True)
+        self.working_format_status.setToolTip(
+            "此處只編輯當次工作文字，不修改 Shared Library 草稿或範本定義。"
+            "若需永久保存，請在「管理範本與規則…」另行編輯範本並保存 Library；"
+            "保存後仍需核對及採用。"
+        )
+        self.format_editor.layout().insertWidget(2, self.working_format_status)
         self.template_selector = QComboBox()
         self.template_selector.setObjectName("shared_template_selector")
         self.template_selector.setPlaceholderText("共享範本尚未啟用")
-        self.manager_button = QPushButton("管理範本…")
+        self.manager_button = QPushButton("管理範本與規則…")
         self.shared_library_button = QPushButton("共享命名設定…")
         self.adopt_button = QPushButton("採用已核對的 Library…")
         self.template_selection_status = QLabel()
@@ -313,6 +323,7 @@ class MainWindow(QMainWindow):
             "" if self.extraction_settings is not None else "標題擷取設定目前無法使用。"
         )
         self.format_editor.set_validation(self.controller.template_validation)
+        self._render_working_format_status()
         self.preview_model.set_plan(self.controller.active_plan)
         self.summary_label.setText(self.controller.preview_summary)
         self.batch_message_label.setText(self.controller.batch_message)
@@ -331,6 +342,29 @@ class MainWindow(QMainWindow):
         self.adopt_button.setEnabled(self._adoption_available())
         self._check_manager_context()
         self._drain_manager_review()
+
+    def _render_working_format_status(self) -> None:
+        configuration = self.controller.naming_configuration
+        if configuration is not None:
+            # Compare only with the committed configuration actually activated;
+            # newer Session observations, reviews and Manager drafts are separate.
+            definition = configuration.library.library.resolve_template(
+                configuration.binding.binding.selected_template_id)
+            selected = f"「{definition.display_name}」（{definition.id}）"
+            text = (
+                f"工作格式：與已啟用範本{selected}一致；編輯不會自動保存至共享範本。"
+                if self.controller.template_text == definition.template else
+                f"工作格式：已修改，與已啟用範本{selected}不同；"
+                "僅本次使用，不會自動保存至共享範本。"
+            )
+            if self.controller.naming_readiness is not NamingReadiness.SHARED_READY:
+                text = "命名來源尚未就緒；仍以上次已啟用範本比較。" + text
+        elif self.controller.naming_readiness is NamingReadiness.LEGACY_READY:
+            text = "工作格式：僅本次使用，不會自動保存；下次啟動不會還原此處修改。"
+        else:
+            text = ("工作格式：仍為本次工作文字；命名來源尚未就緒，共享範本尚未採用。"
+                    "保存連接不會保存工作格式。")
+        self.working_format_status.setText(text)
 
     def _template_selection_available(self) -> bool:
         if (self._close_in_progress or self._exit_accepted or self.shared_library_dialog is not None or self.manager_dialog is not None

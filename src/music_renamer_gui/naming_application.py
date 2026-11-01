@@ -1447,6 +1447,8 @@ class NamingApplicationHost(QObject):
         return {
             NamingReadiness.PENDING: "正在載入命名設定…",
             NamingReadiness.LEGACY_READY: "本機命名設定已就緒",
-            NamingReadiness.SHARED_READY: "共享命名設定已就緒（藝人別名／標題清理唯讀）",
+            NamingReadiness.SHARED_READY: (
+                "共享命名設定已就緒；範本／藝人別名／標題清理可至「管理範本與規則…」"
+                "編輯並明確保存 Library。本機規則編輯器不可修改共享規則。"),
             NamingReadiness.BLOCKED: "命名設定無法使用：" + (self.controller.naming_error or ""),
         }[state]

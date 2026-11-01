@@ -401,7 +401,7 @@ class TemplateManagerDialog(QDialog):
         self._rules_base = ((), ())
         self._rules_token = None
         self._validation_feedback = None
-        self.setWindowTitle("管理檔名範本")
+        self.setWindowTitle("管理範本與規則")
         self.resize(900, 600)
         self.list = QListWidget()
         self.name_edit = QLineEdit()
