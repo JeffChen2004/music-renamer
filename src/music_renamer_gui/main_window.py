@@ -145,6 +145,10 @@ class MainWindow(QMainWindow):
         self.batch_message_label = QLabel()
         self.rename_button = QPushButton("重新命名")
         self.undo_button = QPushButton("復原")
+        self.undo_scope_label = QLabel()
+        self.undo_scope_label.setObjectName("undo_scope_label")
+        self.undo_scope_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.undo_scope_label.setWordWrap(True)
 
         central = QWidget()
         root_layout = QVBoxLayout(central)
@@ -185,6 +189,7 @@ class MainWindow(QMainWindow):
         footer_layout.addWidget(self.undo_button)
         footer_layout.addWidget(self.rename_button)
         root_layout.addLayout(footer_layout)
+        root_layout.addWidget(self.undo_scope_label)
 
         self.setCentralWidget(central)
 
@@ -296,6 +301,18 @@ class MainWindow(QMainWindow):
         self.scan_button.setEnabled(ui_state.scan_enabled and not connection_open)
         self.rename_button.setEnabled(ui_state.rename_enabled and not connection_open)
         self.undo_button.setEnabled(ui_state.undo_enabled and not connection_open)
+        if self.controller.busy_task is not BusyTask.NONE:
+            undo_status = ui_state.busy_message + "目前暫不可復原。"
+        elif connection_open:
+            undo_status = "共享命名設定視窗開啟中；目前暫不可復原。"
+        elif ui_state.undo_enabled:
+            undo_status = "目前可復原最近一次成功改名；執行前仍須通過檔案狀態檢查。"
+        else:
+            undo_status = "目前沒有可復原操作。"
+        self.undo_scope_label.setText(
+            undo_status + "\n僅能復原本次啟動、目前資料夾最近一次成功改名；"
+            "切換資料夾或關閉程式後無法復原。"
+        )
         self.alias_button.setEnabled(
             not configuration_locked and self._local_naming_editable() and ui_state.alias_editor_enabled and self.alias_settings is not None
         )
