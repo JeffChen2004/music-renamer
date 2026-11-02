@@ -1,6 +1,6 @@
 """First connection UI; all persistence and activation belong to the Window Host."""
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
     QPlainTextEdit, QPushButton, QVBoxLayout,
@@ -11,7 +11,58 @@ from music_renamer_core.naming_library_store import MissingNamingLibrary, Naming
 from .controller import BusyTask, NamingReadiness
 from .naming_application import InitializationPhase, SelectionPhase
 from .naming_binding import LoadedNamingBinding, MissingNamingBinding, NamingMode
-from .naming_session import Outcome
+from .naming_session import Operation, Outcome, Resource
+
+
+def _error_guidance(code, context, *, outcome=None):
+    """Describe structured evidence only; this function grants no operation."""
+    label = {
+        "preview": "Library 預覽讀取", "initialize": "Library 建立",
+        "handoff": "建立後的預覽讀取", "binding": "Binding 保存",
+        "review": "來源核對", "adoption": "工作配置採用",
+    }.get(context, "連接操作")
+    reason = {
+        "unsupported_path": "路徑不受支援；請核對本機絕對路徑，勿使用 UNC 或連結路徑。",
+        "unsupported_filesystem": "檔案系統不受支援；請選擇受支援的本機磁碟。",
+        "unsupported_platform": "目前平台不支援此 Store 操作。",
+        "path_unavailable": "無法取得指定路徑；請確認磁碟與路徑是否可用。",
+        "unsupported_schema": "設定檔版本不受支援；請確認檔案與程式版本相容，不要手動改寫 schema。",
+        "invalid_document": "設定檔內容無效；請保留原檔並核對來源，不要覆寫。",
+        "permission_denied": "存取權限不足；請核對路徑與檔案存取權限。",
+        "io_error": "檔案讀寫未完成；請核對路徑、磁碟及檔案可讀性。",
+        "missing": "所需來源已不存在；不會自動建立替代檔案。",
+        "already_exists": "目標已存在；不會覆寫既有檔案。",
+        "stale_binding": "Binding 已與原核對版本不同；不可覆寫較新的設定。",
+        "stale_save": "Library 已與原核對版本不同；不可覆寫較新的內容。",
+        "busy": "來源鎖定或操作忙碌；請先等待目前操作完成。",
+        "lock_timeout": "等待來源鎖定逾時；請先確認其他操作是否完成。",
+        "cancelled_read": "讀取已取消，沒有取得可供此步驟使用的新讀取結果。",
+        "cancelled_before_commit": "操作在提交前取消。",
+        "candidate_preview_required": "原 Preview 已不符合目前操作條件。",
+        "missing_preview_required": "需要目前有效且確認不存在的 Library Preview。",
+        "connection_review_required": "原 Review 已不符合目前採用或核對條件。",
+        "owner_unavailable": "原操作視窗或來源已失效。",
+        "media_busy": "音訊作業尚未完成，目前不能進行此步驟。",
+        "reconciliation_required": "仍有未解決結果，必須先核對來源。",
+        "submission_failed": "背景工作未能正常送出；請核對目前操作狀態。",
+        "commit_outcome_unknown": "無法確認寫入是否已提交。",
+    }.get(code, "未能辨識此錯誤原因；請保留原始 code 與目前狀態。")
+    if outcome is Outcome.UNKNOWN:
+        result = "結果不確定（UNKNOWN），可能已寫入。"
+        next_step = "不要再次建立或保存；僅使用介面允許的唯讀核對，否則重新啟動後核對。核對不證明原提交成功，也不代表已採用。"
+    else:
+        result = "本操作未提交（NOT_COMMITTED）。" if outcome is Outcome.NOT_COMMITTED else ""
+        next_step = {
+            "preview": "請核對來源，或使用仍可用的選擇來源入口。讀取不會自動建立 Library。",
+            "initialize": "請保留結果，重新啟動後核對指定路徑；不會自動重建或刪除檔案。",
+            "handoff": "已建立的 Library 保留；請重新啟動後核對並明確選擇既有 Library，不要重建。",
+            "binding": "請使用介面允許的「重新核對來源」，否則重新啟動後核對 Binding；不重送保存，也不自動採用。",
+            "review": "核對未完成不代表已採用；請核對來源及已保存 Binding，僅使用介面允許的核對操作。",
+            "adoption": "本次未取得採用成功確認；請核對目前工作配置與 Review，不要把保存連接當成已採用。",
+        }.get(context, "請核對目前狀態與已保存來源；不會自動重送或回復。")
+    if code in ("cancelled_read", "cancelled_before_commit"):
+        next_step += "取消請求本身不保證未寫入；已提交的 Library／Binding 不會撤銷。"
+    return f"{label}：{code}\n{result}{reason}\n{next_step}"
 
 
 class SharedLibraryDialog(QDialog):
@@ -27,6 +78,7 @@ class SharedLibraryDialog(QDialog):
         self._attempt = 0
         self._source_key = None
         self._error_state = None
+        self._feedback_key = None
         self._path_intent = "new" if host.initialization_observation is not None else "existing"
         preview = host.candidate_preview
         self._path_source = self._preview_source(preview) if preview is not None else None
@@ -39,10 +91,12 @@ class SharedLibraryDialog(QDialog):
         self.template_combo = QComboBox()
         self.template_combo.setPlaceholderText("請明確選擇範本（不使用預設選取）")
         self.status_label = QLabel()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.error_label = QLabel()
+        self.error_label.setTextFormat(Qt.TextFormat.PlainText)
         self.error_label.setWordWrap(True)
         self.save_button = QPushButton("保存連接…")
         self.reload_button = QPushButton("重新核對來源")
@@ -145,12 +199,11 @@ class SharedLibraryDialog(QDialog):
             if isValid(self) and not self._completed:
                 self.refresh()
 
-    def _failure(self, error):
+    def _failure(self, error, context):
         if self._alive():
             self.refresh()
-            self._error_state = self.host.session.state
-            self.error_label.setText("操作未完成：" + getattr(error, "code", str(error))
-                                    + "。請核對目前狀態；不會自動重送。")
+            self._error_state = self._feedback_key
+            self.error_label.setText(_error_guidance(getattr(error, "code", "unexpected_error"), context))
 
     def _browse(self):
         self._pick_path(new=False)
@@ -207,7 +260,7 @@ class SharedLibraryDialog(QDialog):
                 self._path_intent = "new" if new else "existing"
                 self._path_source = self._preview_source(preview)
         except (ValueError, RuntimeError, NamingLibraryStoreError) as error:
-            self._failure(error)
+            self._failure(error, "preview")
         finally:
             self._requesting_path = False
             if self._alive():
@@ -243,7 +296,7 @@ class SharedLibraryDialog(QDialog):
         try:
             self.host.request_library_initialization(preview.intent_id, confirm_initialize=True)
         except (ValueError, RuntimeError, NamingLibraryStoreError) as error:
-            self._failure(error)
+            self._failure(error, "initialize")
         if self._alive():
             self.refresh()
 
@@ -295,7 +348,7 @@ class SharedLibraryDialog(QDialog):
         try:
             self.host.request_library_connection(current.intent_id, selected)
         except (ValueError, RuntimeError) as error:
-            self._failure(error)
+            self._failure(error, "binding")
         if self._alive():
             self.refresh()
 
@@ -316,7 +369,7 @@ class SharedLibraryDialog(QDialog):
         try:
             self.host.adopt_library_connection(current.review_id, confirm_replace_working_configuration=True)
         except (ValueError, RuntimeError) as error:
-            self._failure(error)
+            self._failure(error, "adoption")
             return
         if self._alive():
             self._complete(QDialog.DialogCode.Accepted)
@@ -330,7 +383,7 @@ class SharedLibraryDialog(QDialog):
         try:
             self.host.reload_connection_sources(view.connection_id)
         except (ValueError, RuntimeError) as error:
-            self._failure(error)
+            self._failure(error, "review")
         if self._alive():
             self.refresh()
 
@@ -399,7 +452,11 @@ class SharedLibraryDialog(QDialog):
         view, preview = h.connection_observation, h.candidate_preview
         init = h.initialization_observation
         idle = state.pending is None and not self._confirming
-        if self._error_state is not state:
+        # Use already captured projections; feedback never queries another owner.
+        self._feedback_key = (state, view, preview, init, self._path_intent, self._path_source,
+                              self._controller.input_revision, self._controller.naming_generation,
+                              self.template_combo.currentData())
+        if self._error_state != self._feedback_key:
             self.error_label.clear()
         loaded = view.review_library if view else preview.loaded if self._catalog_available(preview) else None
         key = (("review", view.review_id) if view else
@@ -432,7 +489,10 @@ class SharedLibraryDialog(QDialog):
             if init.cancelled:
                 lines.append("已要求取消；真實 terminal outcome 仍會保留。")
             if init.failure:
-                lines.append(f"建立／handoff 錯誤：{init.failure.code}（{init.failure.operation}）")
+                terminal = init.result if init.result is not None and init.result.failure is init.failure else None
+                context = "handoff" if init.result is not None and init.result.outcome is Outcome.COMMITTED else "initialize"
+                lines.append(_error_guidance(init.failure.code, context,
+                    outcome=terminal.outcome if terminal else None))
             if init.phase in (InitializationPhase.BLOCKED, InitializationPhase.CREATED_INCOMPLETE):
                 lines.append("請重新啟動後核對指定路徑；本頁不提供 retry、discard、rebase 或 acknowledge。")
             if view is None:
@@ -458,9 +518,16 @@ class SharedLibraryDialog(QDialog):
             if view.token_changed:
                 lines.append("Review 來源已與原 Preview 不同；請重新檢查全部內容並確認採用。")
             if view.failure:
-                lines.append(f"來源／操作錯誤：{view.failure.code}（{view.failure.operation}）")
+                terminal = next((r for r in reversed(state.outcomes) if r.failure is view.failure), None)
+                context = ("review" if terminal is not None and terminal.request.operation is Operation.LOAD
+                    else "binding" if terminal is not None and terminal.request.resource is Resource.BINDING
+                    and terminal.request.operation is Operation.SAVE else "connection")
+                lines.append(_error_guidance(view.failure.code, context,
+                    outcome=terminal.outcome if terminal else None))
             if view.unresolved:
-                lines.append("有 stale／UNKNOWN 未解決結果：保存可能已發生；核對不證明原 SAVE 已提交，不能採用。")
+                lines.append("有 UNKNOWN 未解決結果：保存可能已發生；核對不證明原 SAVE 已提交，不能採用。"
+                    if any(r.result.outcome is Outcome.UNKNOWN for r in view.unresolved) else
+                    "有未解決的來源衝突；不會覆寫，核對完成前不能採用。")
         elif preview:
             lines.append(f"候選路徑：{preview.path}")
             if state.pending is not None and state.pending.operation_id == preview.operation_id:
@@ -469,7 +536,7 @@ class SharedLibraryDialog(QDialog):
                     InitializationPhase.HANDOFF, InitializationPhase.BLOCKED, InitializationPhase.CREATED_INCOMPLETE):
                 lines.append("舊 Preview 不授權新的建立或連接；請核對上方建立狀態。")
             elif preview.failure:
-                lines.append(f"Library 讀取失敗：{preview.failure.code}")
+                lines.append("Library 讀取失敗：" + _error_guidance(preview.failure.code, "preview"))
             elif isinstance(preview.result.observation if preview.result else None, MissingNamingLibrary):
                 lines.append("Library 不存在；請獨立確認建立。" if self._path_intent == "new"
                              else "Library 不存在；Existing 流程不會建立，請明確改用「建立新 Library…」。")
