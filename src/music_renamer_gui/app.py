@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import argparse
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
 
@@ -19,11 +21,28 @@ from .settings import (
 )
 
 
+def _existing_absolute_directory(value: str) -> Path:
+    path = Path(value)
+    try:
+        valid = path.is_absolute() and path.is_dir()
+    except (OSError, ValueError):
+        valid = False
+    if not valid:
+        raise argparse.ArgumentTypeError("--folder requires an existing absolute directory")
+    return path
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Create and run the desktop application."""
 
     arguments = list(sys.argv if argv is None else argv)
-    application = QApplication(arguments)
+    parser = argparse.ArgumentParser(
+        prog=arguments[0] if arguments else "music-renamer", allow_abbrev=False,
+    )
+    parser.add_argument("--folder", type=_existing_absolute_directory,
+                        help="Select an existing absolute directory; do not scan or rename")
+    options = parser.parse_args(arguments[1:])
+    application = QApplication(arguments[:1])
     application.setApplicationName("Music Renamer 音樂檔名整理工具")
     alias_settings: ArtistAliasSettingsStore | None
     title_cleanup_settings: ApplicationSettingsStore | None
@@ -48,6 +67,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings_warning_details=warning_details,
         naming_readiness=NamingReadiness.PENDING,
     )
+    if options.folder is not None:
+        # Fresh controller: no media task/dialog exists yet. Selection does not
+        # start a scan or change naming readiness; normal startup owns that gate.
+        controller.select_folder(options.folder)
     window = MainWindow(
         controller,
         alias_settings=alias_settings,

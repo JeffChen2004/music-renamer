@@ -84,6 +84,25 @@ py -m venv .venv
 
 也可以從檔案總管雙擊 repository 根目錄的 `啟動 Music Renamer.bat`。Launcher 會先切換至專案目錄，優先使用 `.venv\Scripts\python.exe`，不存在時才使用系統 `python`；啟動失敗時會保留視窗並顯示 exit code。
 
+一般雙擊 `.bat` 維持無參數啟動；Batch 不接受參數。需要帶入資料夾時，請在
+Windows PowerShell 5.1 或更新版本中直接呼叫 `.ps1`（不是 Batch bridge）：
+
+```powershell
+& '.\啟動 Music Renamer.ps1' -Folder 'D:\音樂下載\待整理 歌曲\'
+```
+
+`.ps1` 沒有 `-Folder` 時也只正常開啟 GUI。兩個入口沿用 checkout 的 `.venv`
+Python，沒有該 interpreter 時才尋找 PATH 上的 `python`；不使用 Downloader 的
+Core-only runtime。若 Execution Policy 阻擋直接執行，請依組織政策處理；允許時可在
+目前 PowerShell session 使用 `Set-ExecutionPolicy -Scope Process Bypass`，不永久修改
+系統政策。Group Policy 仍可能禁止執行。
+
+路徑須為已存在的絕對資料夾；無效參數明確失敗，不建立資料夾或回退。此參數只選取
+資料夾，不保存設定、不自動掃描或改名；仍由使用者按「掃描／重新整理預覽」並確認。
+Python module 仍使用 `--folder`，但呼叫端必須正確編碼 Windows argv；不要以 cmd
+轉呼叫 `powershell.exe -File ... -Folder ...` 假設可保留所有路徑。未來 Downloader
+呼叫契約尚未實作，不能直接把路徑拼成 Batch／Shell 命令。
+
 基本使用流程：
 
 1. 選擇包含音樂檔案的資料夾。

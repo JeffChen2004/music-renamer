@@ -334,7 +334,11 @@ def test_window_guard_and_shared_handlers(qtbot, tmp_path, monkeypatch):
     second._title_cleanup_requested()
     assert not second.alias_button.isEnabled()
     assert not second.title_cleanup_button.isEnabled()
-    assert "唯讀" in second.naming_status_label.text()
+    status = second.naming_status_label.text()
+    assert "共享命名設定已就緒" in status
+    assert "範本／藝人別名／標題清理" in status
+    assert "管理範本與規則" in status and "明確保存 Library" in status
+    assert "本機規則編輯器不可修改共享規則" in status
     second.close()
 
 
