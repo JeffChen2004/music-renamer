@@ -67,10 +67,7 @@ class LegacyImportReader:
 
 class CatalogHost(TemplateManagerHost):
     def __init__(self, controller, *, path, runner=None):
-        # binding_path is an unused Session compatibility field. No Binding is
-        # synthesized, loaded, saved or used for activation in Catalog mode.
-        super().__init__(library_path=path, binding_path=path,
-                         protected_template_ids=(), runner=runner, catalog_only=True)
+        super().__init__(library_path=path, runner=runner)
         self.controller = controller
         self.active = None
         self.import_reader = None
@@ -275,8 +272,7 @@ class CatalogManagerDialog(TemplateManagerDialog):
         host.importing = True
         self._import_cancelled = False
         self._import_error = None
-        reader = TemplateManagerHost(library_path=path, binding_path=path, protected_template_ids=(),
-            catalog_only=True, runner=runner or ThreadPoolStoreRunner(
+        reader = TemplateManagerHost(library_path=path, runner=runner or ThreadPoolStoreRunner(
                 library_factory=LegacyImportReader if legacy else NamingLibraryStore))
         host.import_reader = reader
         # Retain read owner for MainWindow's existing all-owner close protocol.

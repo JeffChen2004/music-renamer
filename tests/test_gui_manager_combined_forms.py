@@ -52,7 +52,6 @@ def test_complete_candidate_single_mutation_and_original_base(rules_host, operat
     assert host.library.revision == library.revision == 7 and host.library.schema_version == 1
     assert after.library_draft.base_token is (before.library_draft.base_token if dirty else loaded.token)
     assert after.draft_generation == before.draft_generation + 1
-    assert after.binding_generation == before.binding_generation
     assert after.library is loaded and after.outcomes is before.outcomes
     assert len(runner.calls) == calls and after.pending is None
     if operation is TemplateFormOperation.UNCHANGED:
@@ -299,10 +298,10 @@ def test_unresolved_preserved_and_save_still_blocked(rules_host, code, outcome):
 
 def test_combined_edit_does_not_touch_application_or_dispatch_io(foundation):
     app, host, ar, mr, _, _ = foundation
-    before = app.controller.__dict__.copy(), app.session.state, app.selection_observation
+    before = app.controller.__dict__.copy(), app.session.state
     calls = len(ar.calls), len(mr.calls)
     host.update_forms(**arguments(TemplateFormOperation.EDIT))
-    assert (app.controller.__dict__, app.session.state, app.selection_observation) == before
+    assert (app.controller.__dict__, app.session.state) == before
     assert (len(ar.calls), len(mr.calls)) == calls
 
 
@@ -310,7 +309,7 @@ def test_combined_edit_does_not_touch_application_or_dispatch_io(foundation):
 def test_loaded_library_required_no_initialization(qapp, tmp_path, missing):
     runner = Runner()
     host = TemplateManagerHost(library_path=tmp_path / "missing.json",
-        binding_path=tmp_path / "binding.json", runner=runner)
+        runner=runner)
     if missing:
         host.reload()
         runner.finish(MissingNamingLibrary(tmp_path / "missing.json"))

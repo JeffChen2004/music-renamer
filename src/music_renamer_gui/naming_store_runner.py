@@ -1,4 +1,4 @@
-"""Single-flight Qt bridge to the two official Stores; no media orchestration."""
+"""Single-flight Qt bridge to the Naming Library Store; no media orchestration."""
 
 from __future__ import annotations
 
@@ -9,9 +9,8 @@ from PySide6.QtCore import QObject, QRunnable, QThread, QThreadPool, Qt, Signal,
 from PySide6.QtWidgets import QApplication
 
 from music_renamer_core.naming_library_store import NamingLibraryStore, NamingLibraryStoreError
-from .naming_binding import NamingBindingError, NamingBindingStore
 from .naming_session import (
-    ErrorDetail, Operation, Outcome, Resource, StoreFailure, StoreRequest, StoreResult,
+    ErrorDetail, Operation, Outcome, StoreFailure, StoreRequest, StoreResult,
     SubmissionRejected,
 )
 
@@ -32,8 +31,7 @@ def _failure(error: Exception, request: StoreRequest) -> StoreFailure:
 
 
 def execute_store_request(request: StoreRequest, cancellation: Event, *,
-                          library_factory=NamingLibraryStore,
-                          binding_factory=NamingBindingStore) -> StoreResult:
+                          library_factory=NamingLibraryStore) -> StoreResult:
     """Called off the UI thread. Factory injection is a focused test seam.
 
     Read cancellation cannot interrupt native IO. After write dispatch, only
@@ -46,8 +44,7 @@ def execute_store_request(request: StoreRequest, cancellation: Event, *,
             code = "cancelled_read" if read else "cancelled_before_commit"
             return StoreResult(request, Outcome.READ_ONLY if read else Outcome.NOT_COMMITTED,
                                failure=StoreFailure(code, request.operation.value, request.path))
-        factory = library_factory if request.resource is Resource.LIBRARY else binding_factory
-        store = factory(request.path)
+        store = library_factory(request.path)
         if read:
             observation = store.load()
             if cancellation.is_set():
@@ -59,7 +56,7 @@ def execute_store_request(request: StoreRequest, cancellation: Event, *,
             observation = store.save(request.candidate, request.expected,
                                      timeout=request.timeout, cancel=cancellation.is_set)
         return StoreResult(request, Outcome.READ_ONLY if read else Outcome.COMMITTED, observation)
-    except (NamingLibraryStoreError, NamingBindingError) as error:
+    except NamingLibraryStoreError as error:
         outcome = (Outcome.READ_ONLY if read else Outcome.UNKNOWN
                    if error.code == "commit_outcome_unknown" else Outcome.NOT_COMMITTED)
         return StoreResult(request, outcome, failure=_failure(error, request))
@@ -101,14 +98,14 @@ class ThreadPoolStoreRunner(QObject):
     event loop alive; thread termination and synchronous wait are not provided.
     """
 
-    def __init__(self, *, library_factory=NamingLibraryStore, binding_factory=NamingBindingStore) -> None:
+    def __init__(self, *, library_factory=NamingLibraryStore) -> None:
         app = QApplication.instance()
         if app is None or QThread.currentThread() != app.thread():
             raise RuntimeError("Store runner requires the GUI main thread")
         super().__init__()
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)
-        self._library_factory, self._binding_factory = library_factory, binding_factory
+        self._library_factory = library_factory
         self._active: _Runnable | None = None
         self._callback: Callable | None = None
         self._handoff_available = False
@@ -152,8 +149,7 @@ class ThreadPoolStoreRunner(QObject):
             raise SubmissionRejected("submission_failed")
 
     def _execute(self, request: StoreRequest, cancellation: Event) -> StoreResult:
-        return execute_store_request(request, cancellation, library_factory=self._library_factory,
-                                     binding_factory=self._binding_factory)
+        return execute_store_request(request, cancellation, library_factory=self._library_factory)
 
     @Slot(object)
     def _deliver(self, result: StoreResult) -> None:

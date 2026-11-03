@@ -13,8 +13,6 @@ from PySide6.QtGui import QGuiApplication
 from music_renamer_core import NamingLibraryStore, RenamePlanner, RenameExecutor, UndoExecutor
 from music_renamer_gui import app
 from music_renamer_gui.controller import BusyTask, NamingReadiness
-from music_renamer_gui.naming_application import NamingApplicationHost
-from music_renamer_gui.naming_binding import MissingNamingBinding, NamingBindingStore
 from music_renamer_core.naming_library import NamingLibrary
 from music_renamer_core.naming_library_store import LoadedNamingLibrary, LibraryToken
 from music_renamer_gui.naming_session import Outcome, StoreResult
@@ -26,9 +24,7 @@ def forbidden(*args, **kwargs):
 
 for owner, method in ((RenamePlanner, "plan"), (RenameExecutor, "execute"),
                       (UndoExecutor, "undo"), (NamingLibraryStore, "initialize"),
-                      (NamingLibraryStore, "save"), (NamingBindingStore, "save"),
-                      (NamingApplicationHost, "adopt_library_connection"),
-                      (NamingApplicationHost, "adopt_selection_sources")):
+                      (NamingLibraryStore, "save")):
     setattr(owner, method, forbidden)
 
 

@@ -34,13 +34,9 @@ class CapturingWindow:
         self,
         controller,
         *,
-        alias_settings,
-        title_cleanup_settings,
         extraction_settings,
     ) -> None:
         self.controller = controller
-        self.alias_settings = alias_settings
-        self.title_cleanup_settings = title_cleanup_settings
         self.extraction_settings = extraction_settings
         self.shown = False
         self.instances.append(self)
@@ -68,7 +64,7 @@ def _run_app(monkeypatch, appdata: Path) -> CapturingWindow:
     return window
 
 
-def test_application_startup_loads_valid_aliases(
+def test_application_startup_does_not_activate_legacy_aliases(
     monkeypatch, tmp_path: Path
 ) -> None:
     path = tmp_path / "Music Renamer" / "settings.json"
@@ -77,14 +73,12 @@ def test_application_startup_loads_valid_aliases(
 
     window = _run_app(monkeypatch, tmp_path)
 
-    assert window.controller.artist_alias_rules == rules
+    assert window.controller.artist_alias_rules == ()
     assert window.controller.settings_warning_details is None
-    assert window.alias_settings.path == path
-    assert window.title_cleanup_settings.path == path
     assert window.extraction_settings.path == path
 
 
-def test_application_startup_loads_complete_normalization_settings(
+def test_application_startup_loads_only_extraction_from_legacy_settings(
     monkeypatch, tmp_path: Path
 ) -> None:
     path = tmp_path / "Music Renamer" / "settings.json"
@@ -102,10 +96,9 @@ def test_application_startup_loads_complete_normalization_settings(
 
     window = _run_app(monkeypatch, tmp_path)
 
-    assert window.controller.artist_alias_rules == settings.artist_aliases
-    assert window.controller.title_cleanup_rules == settings.title_cleanup_rules
+    assert window.controller.artist_alias_rules == ()
+    assert window.controller.title_cleanup_rules == ()
     assert window.controller.extraction_rules == settings.extraction_rules
-    assert window.extraction_settings is window.title_cleanup_settings
     assert window.controller.settings_warning_details is None
 
 

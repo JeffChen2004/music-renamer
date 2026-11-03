@@ -18,14 +18,10 @@ from music_renamer_core.naming_library import NamingLibrary
 from music_renamer_core.naming_library_store import (
     LibraryToken, LoadedNamingLibrary, MissingNamingLibrary, NamingLibraryStore,
 )
-from .naming_binding import (
-    BindingToken, LoadedNamingBinding, MissingNamingBinding, NamingBinding, NamingMode,
-)
 
 
 class Resource(Enum):
     LIBRARY = "library"
-    BINDING = "binding"
 
 
 class Operation(Enum):
@@ -56,11 +52,11 @@ def _path(value: str | Path) -> Path:
     return NamingLibraryStore(value).path
 
 
-Loaded = LoadedNamingLibrary | LoadedNamingBinding
-Missing = MissingNamingLibrary | MissingNamingBinding
+Loaded = LoadedNamingLibrary
+Missing = MissingNamingLibrary
 Observation = Loaded | Missing
-Candidate = NamingLibrary | NamingBinding
-Expected = LibraryToken | BindingToken | MissingNamingBinding
+Candidate = NamingLibrary
+Expected = LibraryToken
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,7 +64,6 @@ class StoreRequest:
     resource: Resource
     operation: Operation
     path: Path
-    binding_generation: int
     draft_generation: int
     candidate: Candidate | None = None
     expected: Expected | None = None
@@ -82,8 +77,7 @@ class StoreRequest:
         if not isinstance(self.path, Path) or _path(self.path) != self.path:
             raise ValueError("Expected admitted absolute Path")
         if (not isinstance(self.operation_id, UUID) or type(self.reconciliation) is not bool
-                or any(type(x) is not int or x < 0 for x in
-                       (self.binding_generation, self.draft_generation))):
+                or type(self.draft_generation) is not int or self.draft_generation < 0):
             raise ValueError("Invalid request identity/generation")
         if (isinstance(self.timeout, bool) or not isinstance(self.timeout, (int, float))
                 or not math.isfinite(self.timeout) or self.timeout < 0):
@@ -94,18 +88,16 @@ class StoreRequest:
             return
         if self.reconciliation:
             raise ValueError("Reconciliation must be read-only")
-        cls = NamingLibrary if self.resource is Resource.LIBRARY else NamingBinding
-        if not isinstance(self.candidate, cls):
+        if not isinstance(self.candidate, NamingLibrary):
             raise TypeError("Invalid candidate")
         if self.operation is Operation.INITIALIZE:
-            if (self.resource is not Resource.LIBRARY or self.expected is not None
+            if (self.expected is not None
                     or self.candidate.revision != 0):
                 raise ValueError("Only Library revision-zero initialization is supported")
         else:
-            token_cls = (LibraryToken,) if self.resource is Resource.LIBRARY else (BindingToken, MissingNamingBinding)
-            if not isinstance(self.expected, token_cls) or self.expected.path != self.path:
+            if not isinstance(self.expected, LibraryToken) or self.expected.path != self.path:
                 raise ValueError("Expected token/observation for this resource")
-            if self.resource is Resource.LIBRARY and self.candidate.revision != self.expected.revision:
+            if self.candidate.revision != self.expected.revision:
                 raise ValueError("Candidate must retain base revision")
 
 
@@ -162,11 +154,10 @@ class StoreResult:
             if not read and self.failure.code == "commit_outcome_unknown" and self.outcome is not Outcome.UNKNOWN:
                 raise ValueError("Unknown commitment requires UNKNOWN outcome")
             return
-        classes = ((LoadedNamingLibrary, MissingNamingLibrary) if self.request.resource is Resource.LIBRARY
-                   else (LoadedNamingBinding, MissingNamingBinding))
+        classes = (LoadedNamingLibrary, MissingNamingLibrary)
         if not isinstance(self.observation, classes):
             raise TypeError("Wrong resource payload")
-        path = self.observation.token.path if isinstance(self.observation, (LoadedNamingLibrary, LoadedNamingBinding)) else self.observation.path
+        path = self.observation.token.path if isinstance(self.observation, LoadedNamingLibrary) else self.observation.path
         if path != self.request.path:
             raise ValueError("Payload belongs to another resource path")
         if not read and (self.outcome is not Outcome.COMMITTED or not isinstance(self.observation, classes[0])):
@@ -199,17 +190,6 @@ class LibraryDraft:
 
 
 @dataclass(frozen=True, slots=True)
-class BindingDraft:
-    binding: NamingBinding
-    base: LoadedNamingBinding | MissingNamingBinding | None
-
-    def __post_init__(self) -> None:
-        if (not isinstance(self.binding, NamingBinding)
-                or self.base is not None and not isinstance(self.base, (LoadedNamingBinding, MissingNamingBinding))):
-            raise TypeError("Invalid Binding draft")
-
-
-@dataclass(frozen=True, slots=True)
 class Reconciliation:
     result: StoreResult
     observed: Observation | None = None
@@ -217,7 +197,7 @@ class Reconciliation:
     def __post_init__(self) -> None:
         if (not isinstance(self.result, StoreResult)
                 or self.observed is not None and not isinstance(self.observed,
-                    (LoadedNamingLibrary, MissingNamingLibrary, LoadedNamingBinding, MissingNamingBinding))):
+                    (LoadedNamingLibrary, MissingNamingLibrary))):
             raise TypeError("Invalid reconciliation")
 
 
@@ -225,10 +205,7 @@ class Reconciliation:
 class SessionState:
     library_path: Path | None = None
     library: LoadedNamingLibrary | MissingNamingLibrary | Unavailable | None = None
-    binding: LoadedNamingBinding | MissingNamingBinding | Unavailable | None = None
     library_draft: LibraryDraft | None = None
-    binding_draft: BindingDraft | None = None
-    binding_generation: int = 0
     draft_generation: int = 0
     pending: StoreRequest | None = None
     cancellation_requested: bool = False
@@ -237,14 +214,13 @@ class SessionState:
 
     def __post_init__(self) -> None:
         fields = ((self.library, (LoadedNamingLibrary, MissingNamingLibrary, Unavailable)),
-                  (self.binding, (LoadedNamingBinding, MissingNamingBinding, Unavailable)),
-                  (self.library_draft, (LibraryDraft,)), (self.binding_draft, (BindingDraft,)),
+                  (self.library_draft, (LibraryDraft,)),
                   (self.pending, (StoreRequest,)))
         if any(value is not None and not isinstance(value, classes) for value, classes in fields):
             raise TypeError("Expected typed immutable session models")
         if (self.library_path is not None and (not isinstance(self.library_path, Path) or not self.library_path.is_absolute())
                 or type(self.cancellation_requested) is not bool
-                or any(type(x) is not int or x < 0 for x in (self.binding_generation, self.draft_generation))):
+                or type(self.draft_generation) is not int or self.draft_generation < 0):
             raise ValueError("Invalid session path/generation/cancellation")
         for collection, cls in ((self.outcomes, StoreResult), (self.reconciliations, Reconciliation)):
             if not isinstance(collection, tuple) or any(not isinstance(x, cls) for x in collection):
@@ -261,13 +237,10 @@ class StoreRunner(Protocol):
 class NamingSession:
     """Owner-thread state machine. Constructing a session never dispatches IO."""
 
-    def __init__(self, runner: StoreRunner, *, binding_path: str | Path,
-                 library_path: str | Path | None = None) -> None:
+    def __init__(self, runner: StoreRunner, *, library_path: str | Path) -> None:
         self._runner = runner
-        self.binding_path = _path(binding_path)
         self._owner = get_ident()
-        # A Catalog owns its Library directly, without a synthetic Binding.
-        self._state = SessionState(library_path=None if library_path is None else _path(library_path))
+        self._state = SessionState(library_path=_path(library_path))
         self._cancellation: Event | None = None
 
     @property
@@ -283,19 +256,6 @@ class NamingSession:
         pending = self.state.pending
         if pending and pending.resource is resource and pending.operation is not Operation.LOAD:
             raise NamingSessionError("busy")
-
-    def set_binding_draft(self, binding: NamingBinding) -> None:
-        self._edit(Resource.BINDING)
-        if not isinstance(binding, NamingBinding):
-            raise TypeError("Expected NamingBinding")
-        previous = self.state.binding_draft
-        base = previous.base if previous else (self.state.binding if isinstance(self.state.binding, (LoadedNamingBinding, MissingNamingBinding)) else None)
-        path = _path(binding.library_path) if binding.mode is NamingMode.SHARED else None
-        self._state = replace(self.state, binding_draft=BindingDraft(binding, base), library_path=path,
-                              library=self.state.library if path == self.state.library_path else None,
-                              binding_generation=self.state.binding_generation + 1,
-                              draft_generation=self.state.draft_generation + 1)
-        # An old-path Library draft is intentionally retained, never silently discarded.
 
     def set_library_draft(self, candidate: NamingLibrary) -> None:
         self._edit(Resource.LIBRARY)
@@ -327,45 +287,10 @@ class NamingSession:
         if not isinstance(resource, Resource):
             raise TypeError("Expected Resource")
         self._edit(resource)
-        changes = {"library_draft" if resource is Resource.LIBRARY else "binding_draft": None}
-        self._state = replace(self.state, **changes, draft_generation=self.state.draft_generation + 1,
-                              binding_generation=self.state.binding_generation + (resource is Resource.BINDING))
+        self._state = replace(self.state, library_draft=None, draft_generation=self.state.draft_generation + 1)
 
     def load_library(self) -> StoreRequest:
         return self._begin(Resource.LIBRARY, Operation.LOAD, self.state.library_path)
-
-    def load_library_candidate(self, path: str | Path) -> StoreRequest:
-        """Explicit read cursor without inventing a Binding/selected Template.
-
-        Idle, draft-free, reconciled Missing/Legacy sessions only. This never
-        creates a draft or changes the Binding. Native admission stays in Store.
-        """
-        self._idle()
-        if self.state.reconciliations:
-            raise NamingSessionError("reconciliation_required")
-        if self.state.binding_draft is not None or self.state.library_draft is not None:
-            raise NamingSessionError("draft_present")
-        binding = self.state.binding
-        if not (isinstance(binding, MissingNamingBinding) or
-                isinstance(binding, LoadedNamingBinding)
-                and binding.binding.mode is NamingMode.LEGACY_LOCAL):
-            raise NamingSessionError("legacy_observation_required")
-        if not isinstance(path, (str, Path)):
-            raise TypeError("Expected explicit candidate path")
-        admitted = _path(path)
-        self._state = replace(self.state, library_path=admitted, library=None,
-                              draft_generation=self.state.draft_generation + 1)
-        return self.load_library()
-
-    def load_binding(self) -> StoreRequest:
-        return self._begin(Resource.BINDING, Operation.LOAD, self.binding_path)
-
-    def reload(self, resource: Resource) -> StoreRequest:
-        if resource is Resource.LIBRARY:
-            return self.load_library()
-        if resource is Resource.BINDING:
-            return self.load_binding()
-        raise TypeError("Expected Resource")
 
     def initialize_library(self, *, timeout: float = 5.0) -> StoreRequest:
         self._idle()
@@ -381,14 +306,6 @@ class NamingSession:
             raise NamingSessionError("loaded_draft_required")
         return self._begin(Resource.LIBRARY, Operation.SAVE, draft.path, draft.library, draft.base_token, timeout)
 
-    def save_binding(self, *, timeout: float = 5.0) -> StoreRequest:
-        self._idle()
-        draft = self.state.binding_draft
-        if draft is None or draft.base is None:
-            raise NamingSessionError("binding_observation_required")
-        expected = draft.base.token if isinstance(draft.base, LoadedNamingBinding) else draft.base
-        return self._begin(Resource.BINDING, Operation.SAVE, self.binding_path, draft.binding, expected, timeout)
-
     def _begin(self, resource: Resource, operation: Operation, path: Path | None,
                candidate: Candidate | None = None, expected: Expected | None = None,
                timeout: float = 5.0, *, reconciliation: bool = False) -> StoreRequest:
@@ -401,8 +318,7 @@ class NamingSession:
                 x.result.request.resource is resource and x.result.request.path == path
                 for x in self.state.reconciliations):
             raise NamingSessionError("reconciliation_required")
-        request = StoreRequest(resource, operation, path, self.state.binding_generation,
-                               self.state.draft_generation, candidate, expected, timeout, reconciliation)
+        request = StoreRequest(resource, operation, path, self.state.draft_generation, candidate, expected, timeout, reconciliation)
         cancellation = Event()
         self._cancellation = cancellation
         self._state = replace(self.state, pending=request, cancellation_requested=False)
@@ -429,10 +345,9 @@ class NamingSession:
         if self.state.pending != result.request:
             return False
         request = result.request
-        current = (request.binding_generation == self.state.binding_generation
-                   and request.draft_generation == self.state.draft_generation)
+        current = request.draft_generation == self.state.draft_generation
         requirements = self.state.reconciliations
-        if result.outcome is Outcome.UNKNOWN or (result.failure and result.failure.code in ("stale_save", "stale_binding")):
+        if result.outcome is Outcome.UNKNOWN or (result.failure and result.failure.code == "stale_save"):
             requirements += (Reconciliation(result),)
         if request.reconciliation and result.observation is not None:
             requirements = tuple(replace(x, observed=result.observation)
@@ -441,23 +356,16 @@ class NamingSession:
         self._state = replace(self.state, pending=None, cancellation_requested=False,
                               outcomes=(self.state.outcomes + (result,))[-32:], reconciliations=requirements)
         self._cancellation = None
-        target = self.state.library_path if request.resource is Resource.LIBRARY else self.binding_path
-        if not current or request.path != target:
+        if not current or request.path != self.state.library_path:
             return True
         observation = result.observation
         if observation is None:
             if request.operation is Operation.LOAD:
-                key = "library" if request.resource is Resource.LIBRARY else "binding"
-                self._state = replace(self.state, **{key: Unavailable(request.path, result.failure)})
+                self._state = replace(self.state, library=Unavailable(request.path, result.failure))
             return True
-        if request.resource is Resource.LIBRARY:
-            self._state = replace(self.state, library=observation)
-            if result.outcome is Outcome.COMMITTED:
-                self._state = replace(self.state, library_draft=LibraryDraft(request.path, observation.library, observation.token))
-        else:
-            self._state = replace(self.state, binding=observation)
-            if result.outcome is Outcome.COMMITTED:
-                self._state = replace(self.state, binding_draft=BindingDraft(observation.binding, observation))
+        self._state = replace(self.state, library=observation)
+        if result.outcome is Outcome.COMMITTED:
+            self._state = replace(self.state, library_draft=LibraryDraft(request.path, observation.library, observation.token))
         return True
 
     def reconcile(self, operation_id: UUID) -> StoreRequest:
@@ -494,19 +402,3 @@ class NamingSession:
             self.cancel()
             return False
         return True
-
-    def resolve_template(self) -> str:
-        """Candidate only; never activates configuration or renders filenames."""
-        self._check_owner()
-        binding = self.state.binding_draft.binding if self.state.binding_draft else (
-            self.state.binding.binding if isinstance(self.state.binding, LoadedNamingBinding) else None)
-        if binding is None or binding.mode is not NamingMode.SHARED:
-            raise NamingSessionError("shared_selection_required")
-        path = _path(binding.library_path)
-        if self.state.library_path != path or not isinstance(self.state.library, LoadedNamingLibrary):
-            raise NamingSessionError("loaded_library_required")
-        draft = self.state.library_draft
-        if draft and draft.path != path:
-            raise NamingSessionError("draft_path_mismatch")
-        library = draft.library if draft else self.state.library.library
-        return library.resolve_template(binding.selected_template_id).template

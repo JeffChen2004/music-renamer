@@ -11,7 +11,6 @@ from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QDialog
 
 from music_renamer_core.naming_library import (
     NamingLibrary, NamingLibraryError, TemplateDefinition, serialize_naming_library,
@@ -82,10 +81,9 @@ def complete(qtbot, host, action):
     return host.last_result
 
 
-def make_host(tmp_path, runner=None, protection=()):
+def make_host(tmp_path, runner=None):
     return TemplateManagerHost(library_path=tmp_path / "library.json",
-                               binding_path=tmp_path / "binding.json",
-                               protected_template_ids=protection, runner=runner)
+                               runner=runner)
 
 
 @pytest.fixture
@@ -185,19 +183,6 @@ def test_duplicate_id_and_default_replacement(manager):
     assert host.library.default_template_id == "builtin.downloader"
 
 
-@pytest.mark.parametrize("protection, code", [(None, "selection_context_required"),
-                                             (("custom.one",), "selected_template_protected")])
-def test_selection_protection(qtbot, tmp_path, protection, code):
-    backend = Backend()
-    host = make_host(tmp_path, ThreadPoolStoreRunner(library_factory=backend.factory), protection)
-    complete(qtbot, host, host.reload)
-    dialog = TemplateManagerDialog(host, ask=lambda _: True)
-    qtbot.addWidget(dialog)
-    select(dialog, "custom.one")
-    assert not dialog.delete_button.isEnabled() and dialog.delete_button.toolTip()
-    with pytest.raises(NamingSessionError) as error:
-        host.delete("custom.one")
-    assert error.value.code == code and host.library is backend.library
 
 
 def test_dirty_form_switch_requires_explicit_choice(manager):

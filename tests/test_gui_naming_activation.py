@@ -2,7 +2,6 @@
 
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timezone
-from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -16,10 +15,7 @@ from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
 from music_renamer_core.naming_library_store import LibraryToken, LoadedNamingLibrary
 from music_renamer_gui.controller import (
     ApplicationController, BusyTask, NamingActivationError,
-    NamingConfigurationSnapshot, NamingReadiness, PreflightDisposition,
-)
-from music_renamer_gui.naming_binding import (
-    BindingToken, LoadedNamingBinding, NamingBinding, NamingMode,
+    NamingReadiness, PreflightDisposition,
 )
 from music_renamer_gui.settings import ExtractionRuleConfig
 from music_renamer_gui.workers import (
@@ -31,11 +27,8 @@ def snapshot(tmp_path, *, template="{title}", aliases=(), cleanup=(), extraction
     path = tmp_path / "library.json"
     library = NamingLibrary(revision=revision, templates=(TemplateDefinition("custom.one", "One", template),),
                             artist_aliases=aliases, title_cleanup_rules=cleanup)
-    binding = LoadedNamingBinding(NamingBinding(NamingMode.SHARED, str(path), "custom.one"),
-                                 BindingToken(tmp_path / "binding.json", "a" * 64))
-    return NamingConfigurationSnapshot(binding,
-        LoadedNamingLibrary(library, LibraryToken(path, revision, "b" * 64)),
-        extraction or ExtractionRuleConfig())
+    return LoadedNamingLibrary(replace(library, default_template_id="custom.one"),
+                               LibraryToken(path, revision, "b" * 64))
 
 
 def plan(tmp_path):
@@ -65,66 +58,20 @@ def test_snapshot_committed_sources_and_immutability(tmp_path):
     s = snapshot(tmp_path, aliases=(ArtistAliasRule("Raw", "Effective"),),
                  cleanup=(TitleCleanupRule(TitleCleanupRuleKind.REMOVE_PREFIX, " Intro "),),
                  extraction=ExtractionRuleConfig(True, False))
-    c = ApplicationController()
-    assert c.apply_naming_configuration(s)
+    c = ApplicationController(extraction_rules=ExtractionRuleConfig(True, False))
+    assert c.apply_catalog_configuration(s)
     assert c.template_text == "{title}"
-    assert c.artist_alias_rules == s.library.library.artist_aliases
-    assert c.title_cleanup_rules == s.library.library.title_cleanup_rules
-    assert c.extraction_rules is s.extraction_rules
-    assert c.naming_configuration is s and c.naming_readiness is NamingReadiness.SHARED_READY
+    assert c.artist_alias_rules == s.library.artist_aliases
+    assert c.title_cleanup_rules == s.library.title_cleanup_rules
+    assert c.extraction_rules == ExtractionRuleConfig(True, False)
+    assert c.catalog_configuration is s and c.naming_readiness is NamingReadiness.CATALOG_READY
     with pytest.raises(FrozenInstanceError):
-        s.extraction_rules = ExtractionRuleConfig()
+        s.token = None
     with pytest.raises(FrozenInstanceError):
-        s.library.library.templates[0].template = "{album}"
+        s.library.templates[0].template = "{album}"
 
 
-@pytest.mark.parametrize("invalid", ["path", "missing_id", "legacy", "extraction", "binding", "library"])
-def test_snapshot_public_constructor_rejects_invalid_sources(tmp_path, invalid):
-    s = snapshot(tmp_path)
-    changes = {
-        "path": {"library": replace(s.library, token=replace(s.library.token, path=tmp_path / "other.json"))},
-        "missing_id": {"binding": replace(s.binding, binding=replace(s.binding.binding, selected_template_id="missing"))},
-        "legacy": {"binding": replace(s.binding, binding=NamingBinding())},
-        "extraction": {"extraction_rules": []},
-        "binding": {"binding": {}},
-        "library": {"library": []},
-    }
-    with pytest.raises((ValueError, TypeError)):
-        replace(s, **changes[invalid])
-
-
-@pytest.mark.parametrize("invalid", ["template", "alias", "cleanup", "extraction", "path", "missing_id", "legacy", "payload"])
-def test_invalid_snapshot_and_apply_leave_controller_unchanged(tmp_path, invalid):
-    s = snapshot(tmp_path)
-    c = ApplicationController()
-    install(c, tmp_path)
-    before = dict(vars(c))
-    # Deliberately corrupt frozen fixtures to verify the activation boundary
-    # revalidates; normal public model constructors reject these earlier.
-    if invalid == "template":
-        object.__setattr__(s.library.library.templates[0], "template", "{unknown}")
-    elif invalid == "alias":
-        object.__setattr__(s.library.library, "artist_aliases", (ArtistAliasRule("X", "X"),))
-    elif invalid == "cleanup":
-        object.__setattr__(s.library.library, "title_cleanup_rules", (TitleCleanupRule(TitleCleanupRuleKind.REMOVE_PREFIX, ""),))
-    elif invalid == "extraction":
-        object.__setattr__(s, "extraction_rules", {})
-    elif invalid == "path":
-        object.__setattr__(s.binding.binding, "library_path", str(tmp_path / "other.json"))
-    elif invalid == "missing_id":
-        object.__setattr__(s.binding.binding, "selected_template_id", "custom.missing")
-    elif invalid == "legacy":
-        object.__setattr__(s, "binding", replace(s.binding, binding=NamingBinding()))
-    else:
-        object.__setattr__(s, "library", [])
-    with pytest.raises((ValueError, TypeError)):
-        s.validated_values()
-    with pytest.raises((ValueError, TypeError)):
-        c.apply_naming_configuration(s)
-    assert vars(c) == before
-
-
-@pytest.mark.parametrize("change", ["template", "alias", "cleanup", "extraction", "all"])
+@pytest.mark.parametrize("change", ["template", "alias", "cleanup", "all"])
 def test_activation_one_revision_and_preserves_undo(tmp_path, change):
     c = ApplicationController()
     p = install(c, tmp_path)
@@ -138,7 +85,7 @@ def test_activation_one_revision_and_preserves_undo(tmp_path, change):
         aliases=(ArtistAliasRule("Raw", "Artist"),) if change in ("alias", "all") else (),
         cleanup=(TitleCleanupRule(TitleCleanupRuleKind.REMOVE_SUFFIX, " x"),) if change in ("cleanup", "all") else (),
         extraction=ExtractionRuleConfig(True, False) if change in ("extraction", "all") else None)
-    assert c.apply_naming_configuration(s)
+    assert c.apply_catalog_configuration(s)
     assert c.input_revision == rev + 1 and c.naming_generation == 1
     assert c.active_plan is None and c.plan_revision is None and c.latest_preflight is None
     assert c.undoable_execution is e and c.derive_ui_state().undo_enabled
@@ -147,14 +94,14 @@ def test_activation_one_revision_and_preserves_undo(tmp_path, change):
 def test_identical_values_and_source_only_changes(tmp_path):
     c = ApplicationController()
     s = snapshot(tmp_path, template=c.template_text)
-    assert not c.apply_naming_configuration(s) and c.input_revision == 0
+    assert not c.apply_catalog_configuration(s) and c.input_revision == 0
     p = install(c, tmp_path)
     generation = c.naming_generation
-    assert not c.apply_naming_configuration(s)
+    assert not c.apply_catalog_configuration(s)
     assert c.active_plan is p and c.naming_generation == generation
-    updated = replace(s, library=replace(s.library, token=replace(s.library.token, sha256="c" * 64)))
+    updated = replace(s, token=replace(s.token, sha256="c" * 64))
     revision = c.input_revision
-    assert not c.apply_naming_configuration(updated)
+    assert not c.apply_catalog_configuration(updated)
     assert c.input_revision == revision and c.naming_generation == generation + 1
     assert c.active_plan is None
     assert not c.accept_plan(p, revision=revision, naming_generation=generation)
@@ -168,7 +115,7 @@ def test_busy_activation_zero_partial_mutation(tmp_path, busy):
     c.set_busy_task(busy)
     before = dict(vars(c))
     with pytest.raises(NamingActivationError, match="media_busy"):
-        c.apply_naming_configuration(snapshot(tmp_path))
+        c.apply_catalog_configuration(snapshot(tmp_path))
     assert vars(c) == before
 
 
@@ -195,7 +142,7 @@ def test_gate_reopen_does_not_accept_same_revision_old_result(tmp_path, task):
     request = c.begin_scan() if task == "scan" else c.begin_preflight()
     revision = c.input_revision
     c.set_naming_readiness(NamingReadiness.PENDING)
-    c.set_naming_readiness(NamingReadiness.LEGACY_READY)
+    c.set_naming_readiness(NamingReadiness.WORKING_READY)
     assert c.input_revision == revision
     if task == "scan":
         assert not c.finish_scan(ScanResult(request.task_id, request.revision, (tmp_path / "a.opus",), p))
@@ -230,13 +177,10 @@ def test_gate_does_not_drop_inflight_mutation_terminal(tmp_path, task):
     assert c.busy_task is BusyTask.NONE and c.begin_scan() is None
 
 
-def test_legacy_and_explicit_pending_startup_no_io(tmp_path, monkeypatch):
-    import music_renamer_gui.naming_binding as binding
+def test_working_and_explicit_pending_startup_no_io(tmp_path, monkeypatch):
     import music_renamer_core.naming_library_store as store
     def forbidden(*args, **kwargs):
         raise AssertionError("Store IO or mutation forbidden")
-    monkeypatch.setattr(binding.NamingBindingStore, "load", forbidden)
-    monkeypatch.setattr(binding.NamingBindingStore, "save", forbidden)
     monkeypatch.setattr(store.NamingLibraryStore, "load", forbidden)
     monkeypatch.setattr(store.NamingLibraryStore, "save", forbidden)
     from music_renamer_core import RenameExecutor, UndoExecutor
@@ -245,14 +189,14 @@ def test_legacy_and_explicit_pending_startup_no_io(tmp_path, monkeypatch):
     c = ApplicationController(naming_readiness=NamingReadiness.PENDING)
     c.select_folder(tmp_path)
     assert c.begin_scan() is None
-    c.set_naming_readiness(NamingReadiness.LEGACY_READY)
+    c.set_naming_readiness(NamingReadiness.WORKING_READY)
     request = c.begin_scan()
     assert request is not None and request.template_text == "{artist} - {title}"
     original = request.normalization
     c.set_naming_readiness(NamingReadiness.BLOCKED, error="IO unavailable")
     assert request.normalization is original and request.revision == c.input_revision
     assert not c.finish_scan(ScanResult(request.task_id, request.revision, (), plan(tmp_path)))
-    c.apply_naming_configuration(snapshot(tmp_path))
+    c.apply_catalog_configuration(snapshot(tmp_path))
     assert c.begin_scan() is not None
 
 
@@ -262,7 +206,7 @@ def test_active_scan_snapshot_survives_rejected_apply(tmp_path):
     request = c.begin_scan()
     before = dict(vars(c))
     with pytest.raises(NamingActivationError, match="media_busy"):
-        c.apply_naming_configuration(snapshot(tmp_path, extraction=ExtractionRuleConfig(True, True)))
+        c.apply_catalog_configuration(snapshot(tmp_path, extraction=ExtractionRuleConfig(True, True)))
     assert vars(c) == before
     assert request.template_text == "{artist} - {title}"
     assert request.normalization.artist_alias_rules == ()
@@ -270,12 +214,12 @@ def test_active_scan_snapshot_survives_rejected_apply(tmp_path):
     assert request.normalization.extraction_rules == ExtractionRuleConfig()
 
 
-def test_readiness_validation_and_no_implicit_shared(tmp_path):
+def test_readiness_validation_and_no_implicit_catalog(tmp_path):
     c = ApplicationController()
     before = dict(vars(c))
     with pytest.raises(NamingActivationError):
-        c.set_naming_readiness(NamingReadiness.SHARED_READY)
+        c.set_naming_readiness(NamingReadiness.CATALOG_READY)
     with pytest.raises(NamingActivationError):
         c.set_naming_readiness(NamingReadiness.PENDING, error="bad")
     assert vars(c) == before
-    assert not c.set_naming_readiness(NamingReadiness.LEGACY_READY)
+    assert not c.set_naming_readiness(NamingReadiness.WORKING_READY)

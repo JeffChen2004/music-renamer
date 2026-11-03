@@ -10,7 +10,6 @@ from music_renamer_core import (
     TitleCleanupRule,
     TitleCleanupRuleKind,
 )
-from music_renamer_gui.alias_editor import ArtistAliasDialog
 from music_renamer_gui.settings import (
     SETTINGS_SCHEMA_VERSION,
     ApplicationSettings,
@@ -245,8 +244,8 @@ def test_invalid_alias_section_rejects_valid_title_section_without_partial_apply
     assert result.warning.code == "invalid_aliases"
 
 
-def test_alias_adapter_and_dialog_save_preserve_title_cleanup_rules(
-    qtbot, tmp_path: Path
+def test_alias_adapter_save_preserve_title_cleanup_rules(
+    tmp_path: Path
 ) -> None:
     path = tmp_path / "settings.json"
     title_rules = (prefix("Official "), suffix(" ending"))
@@ -259,12 +258,7 @@ def test_alias_adapter_and_dialog_save_preserve_title_cleanup_rules(
     )
     alias_store = ArtistAliasSettingsStore(application_store=application_store)
     new_aliases = (ArtistAliasRule("New", "Canonical"),)
-    dialog = ArtistAliasDialog(new_aliases, alias_store)
-    qtbot.addWidget(dialog)
-
-    dialog.save()
-
-    assert dialog.saved_rules == new_aliases
+    assert alias_store.save(new_aliases) == new_aliases
     assert application_store.load() == ApplicationSettings(
         artist_aliases=new_aliases,
         title_cleanup_rules=title_rules,

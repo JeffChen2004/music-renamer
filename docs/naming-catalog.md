@@ -1,8 +1,7 @@
-# Lean Edition：單一命名 Catalog（Stage 2）
+# Lean Edition：單一命名 Catalog
 
-正式 `app.py` 使用 `CatalogMainWindow`／`CatalogHost`；舊 Shared shell、
-Binding／Review／Adoption 實作暫留給既有契約測試與 Stage 3 清理，正式入口不啟動它們。
-沒有跨工具同步或兩套 active naming sources。Core Rename／Undo 演算法與安全邊界不變。
+正式入口使用 `MainWindow`／`CatalogHost`。Catalog 是唯一正式的命名設定來源。
+舊 Shared／Legacy 啟動模式與 Binding／Adoption GUI 已移除。舊資料仍可依下列方式明確匯入。
 
 ## 持久化與 activation
 
@@ -10,7 +9,7 @@ Binding／Review／Adoption 實作暫留給既有契約測試與 Stage 3 清理�
   `%APPDATA%\Music Naming\naming-settings.json`。使用既有 `NamingLibrary` schema v1。
 - Catalog 的 `default_template_id` 就是啟動及一般範本選擇的持久化選取。
   不另寫 Binding，也不猜測缺失 ID。Template／Alias／Cleanup 來自同一 observation。
-- `NamingSession` 可用明確 `library_path` 直接擁有 Library，不建立 synthetic Binding draft。
+- `NamingSession` 以明確 `library_path` 擁有 Library。
   Manager 的三個表單、combined validation、dirty state、Core CRUD、built-in 保護沿用原實作。
 - Store LOAD／INITIALIZE／SAVE 使用既有單工 Qt runner，在背景執行。首次 Missing
   不自動建立；使用者明確選擇建立預設值才 no-replace initialize。
@@ -45,7 +44,7 @@ Binding／Review／Adoption 實作暫留給既有契約測試與 Stage 3 清理�
 
 「標題擷取…」維持獨立 Dialog、原 `ApplicationSettingsStore` schema v3 及保存流程；
 Catalog 匯入／保存不寫此資源。既有兩條規則、順序、ScanRequest snapshot、preview invalidation 不變。
-B1 `--folder` 仍只呼叫公開 `select_folder()`，不 Scan／Rename／Undo／Save／Adoption。
+B1 `--folder` 仍只呼叫公開 `select_folder()`，不 Scan／Rename／Undo／Save。
 首次 Catalog setup 需使用者操作，不因 folder handoff 自動初始化。
 
 主畫面保留資料夾、一般範本選擇、工作格式、管理命名設定、獨立擷取、Preview／Rename／Undo。
@@ -57,8 +56,6 @@ B1 `--folder` 仍只呼叫公開 `select_folder()`，不 Scan／Rename／Undo／
 `tests/test_gui_catalog.py` 驗證正式 lean shell、背景 Store、保存／重啟、CRUD、失敗／stale／UNKNOWN、
 snapshot isolation、匯入取消／拒絕、close cancellation、Extraction 隔離與 Help。
 `tests/startup_folder_probe.py` 的 fake read observation 改為 Catalog，保留原生 B1 argv／folder／no-op 驗收。
-舊 Shared tests 仍驗證保留的基礎設施，不代表正式 GUI 還有 Shared mode。
-
-Stage 3 再移除不再使用的舊 shell／Host／Binding／Dialog 及專用測試；本輪不大量刪除。
+Session／Runner／Manager 仍有 CAS、UNKNOWN、pending close、late delivery 與多 owner checkpoint 回歸。
 沒有啟動速度／封裝大小量測或改善宣稱。
 Native crash、DPI／Accessibility、editable metadata drift 與 Packaging 不在此 Slice 解決範圍。

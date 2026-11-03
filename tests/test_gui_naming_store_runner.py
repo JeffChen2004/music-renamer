@@ -3,7 +3,6 @@
 import hashlib
 import os
 import weakref
-from dataclasses import replace
 from threading import Event, get_ident
 
 import pytest
@@ -16,18 +15,15 @@ from music_renamer_core.naming_library_store import (
     NamingLibraryStoreError,
 )
 from music_renamer_gui.controller import ApplicationController
-from music_renamer_gui.naming_binding import (
-    LoadedNamingBinding, MissingNamingBinding, NamingBinding, NamingBindingStore, NamingMode,
-)
 from music_renamer_gui.naming_session import (
-    NamingSession, NamingSessionError, Operation, Outcome, Resource, StoreRequest, SubmissionRejected,
+    NamingSession, Operation, Outcome, Resource, StoreRequest, SubmissionRejected,
 )
 from music_renamer_gui.naming_store_runner import ThreadPoolStoreRunner, execute_store_request
 
 
 def request(tmp_path, operation=Operation.LOAD, resource=Resource.LIBRARY, **kwargs):
-    path = tmp_path / ("library.json" if resource is Resource.LIBRARY else "binding.json")
-    return StoreRequest(resource, operation, path, 0, 0, **kwargs)
+    path = tmp_path / "library.json"
+    return StoreRequest(resource, operation, path, 0, **kwargs)
 
 
 def confirmed(request):
@@ -44,8 +40,7 @@ def wait_result(qtbot, session, action):
 
 def make_session(tmp_path, **factories):
     runner = ThreadPoolStoreRunner(**factories)
-    session = NamingSession(runner, binding_path=tmp_path / "binding.json")
-    session.set_binding_draft(NamingBinding(NamingMode.SHARED, str(tmp_path / "library.json"), "builtin.music-renamer"))
+    session = NamingSession(runner, library_path=tmp_path / "library.json")
     return session, runner
 
 
@@ -358,7 +353,7 @@ def native(tmp_path):
     return tmp_path
 
 
-def test_native_background_library_binding_and_hash(qtbot, native):
+def test_native_background_library_and_hash(qtbot, native):
     session, runner = make_session(native)
     assert isinstance(wait_result(qtbot, session, session.load_library).observation, MissingNamingLibrary)
     assert not list(native.iterdir())
@@ -371,38 +366,17 @@ def test_native_background_library_binding_and_hash(qtbot, native):
     assert saved.observation.token.revision == 1
     assert saved.observation.token.sha256 == hashlib.sha256(saved.request.path.read_bytes()).hexdigest()
     assert NamingLibraryStore(saved.request.path).load() == saved.observation
-    assert isinstance(wait_result(qtbot, session, session.load_binding).observation, MissingNamingBinding)
-    binding = replace(session.state.binding_draft.binding, selected_template_id="custom.jp")
-    session.discard_draft(Resource.BINDING)
-    session.set_binding_draft(binding)
-    bound = wait_result(qtbot, session, session.save_binding)
-    assert isinstance(bound.observation, LoadedNamingBinding)
-    assert bound.observation.token.sha256 == hashlib.sha256(session.binding_path.read_bytes()).hexdigest()
-    assert NamingBindingStore(session.binding_path).load() == bound.observation
-    assert session.resolve_template() == "【{artist}】 {title}"
 
 
-@pytest.mark.parametrize("resource", [Resource.LIBRARY, Resource.BINDING])
-def test_native_stale_conflict_preserves_draft(qtbot, native, resource):
+def test_native_stale_conflict_preserves_draft(qtbot, native):
     session, runner = make_session(native)
     wait_result(qtbot, session, session.load_library)
     session.set_library_draft(NamingLibrary())
     init = wait_result(qtbot, session, session.initialize_library).observation
-    if resource is Resource.LIBRARY:
-        NamingLibraryStore(init.token.path).save(init.library, init.token)
-        before = session.state.library_draft
-        result = wait_result(qtbot, session, session.save_library)
-        assert result.failure.code == "stale_save" and session.state.library_draft is before
-    else:
-        wait_result(qtbot, session, session.load_binding)
-        binding = session.state.binding_draft.binding
-        session.discard_draft(Resource.BINDING)
-        session.set_binding_draft(binding)
-        bound = wait_result(qtbot, session, session.save_binding).observation
-        NamingBindingStore(session.binding_path).save(NamingBinding(), bound.token)
-        before = session.state.binding_draft
-        result = wait_result(qtbot, session, session.save_binding)
-        assert result.failure.code == "stale_binding" and session.state.binding_draft is before
+    NamingLibraryStore(init.token.path).save(init.library, init.token)
+    before = session.state.library_draft
+    result = wait_result(qtbot, session, session.save_library)
+    assert result.failure.code == "stale_save" and session.state.library_draft is before
     assert result.outcome is Outcome.NOT_COMMITTED and session.state.reconciliations
 
 

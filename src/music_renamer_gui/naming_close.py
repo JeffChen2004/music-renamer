@@ -18,11 +18,9 @@ class NamingClosePreflight:
     owner: ReferenceType
     checkpoint: tuple
     pending: bool = False
-    admitting: bool = False
     form_dirty: bool = False
     draft_dirty: bool = False
     unresolved: bool = False
-    media_busy: bool = False
     dialog: ReferenceType | None = None
     form_checkpoint: tuple | None = None
 
@@ -58,14 +56,12 @@ def commit_naming_close(*checks: NamingClosePreflight, allow_unresolved=False) -
         if any(not isValid(owner) or not owner._close_checkpoint_current_without_callbacks(check)
                for owner, check in zip(owners, checks)):
             return False
-        veto = any(check.pending or check.admitting or check.form_dirty or check.draft_dirty
-                   or check.media_busy or check.unresolved and not allow_unresolved for check in checks)
+        veto = any(check.pending or check.form_dirty or check.draft_dirty
+                   or check.unresolved and not allow_unresolved for check in checks)
         if veto:
             for owner, check in zip(owners, checks):
                 if check.pending:
                     owner.session.cancel()
-                elif check.admitting:
-                    owner.cancel_close_admission()
             return False
         # No callbacks or event-loop processing between this pass and sealing.
         for owner in owners:

@@ -1,27 +1,8 @@
-# Template Manager Dialog — Phase 3 / Slice 3A
+# Template Manager Dialog
 
-GUI 元件為 `music_renamer_gui.template_manager`，已接入正式 Main Window；
-Shared Mode 的 Manager Save 經 Application 自行 Review 後，由使用者明確 Adoption。
-沒有 mode switching、
-legacy import、Binding selection Save 或 Library Initialize。Dialog 現已提供 Shared
-Alias/Cleanup editor；既有 Legacy local editors 與 local settings 保持獨立。
-不改 settings v3、package version、Scan revision、Preview、Rename 或 Undo。
-
-## Explicit context / ownership
-
-`TemplateManagerHost(library_path=..., binding_path=..., protected_template_ids=..., runner=...)`
-由 caller 在 GUI main thread 建立並長期持有，不 parent 到短命 Dialog。兩個 paths
-都必須明確提供；建構不做 IO、不讀 APPDATA。預設 runner 是正式
-`ThreadPoolStoreRunner`；注入 runner 也必須遵守其 main-thread delivery contract。
-
-Host 建立正式 `NamingSession`，以 synthetic Binding draft 設定 Library resource cursor。
-這不是 mode activation，也不代表已讀取或保存 Binding。此 Slice 不呼叫 Binding
-Load/Save、Library Initialize；context 只管理既有 Library。
-
-`protected_template_ids` 是 caller 明確提供的 immutable tuple：包含本 app 已保存的
-selected ID 時禁止刪除；`()` 表示 caller 明確確認沒有需保護的 selection。
-預設 `None` 表示未知，保守禁止所有刪除。它不證明外部 Binding 沒有改變，也不
-保護其他 app 的 selection；本 Slice 不宣稱完成跨 app reference integrity。
+正式視窗由 Catalog Host 使用 Template Manager 表單，管理 Template、Alias 與 Cleanup。
+Host 使用明確 Library path 的 Session，與短命 Dialog 分開持有。保存和啟用邊界見
+[Naming Catalog](naming-catalog.md)，Store request／terminal 契約見 [Naming Session](naming-session.md)。
 
 ## Four distinct states / CRUD
 
@@ -38,11 +19,11 @@ Template syntax validation 不等同實際檔案 metadata completeness validatio
 
 切換 entry、Add/Copy/Delete 前，有未套用表單時提示放棄或留在原表單。名稱與
 template 可以一起套用至草稿；Save 先驗證並套用當前表單，失敗不部分保存。
-Save 不關閉 Dialog，也不 Apply Template；成功後仍可繼續編輯。
+Save 不關閉 Dialog，確認成功後由 Catalog Host 套用，之後仍可繼續編輯。
 
 ## Persistence / errors
 
-### Rules draft API — Slice 4A
+### Rules draft API
 
 `TemplateManagerHost.update_rules(*, artist_aliases, title_cleanup_rules)` 接受
 immutable typed tuples（`ArtistAliasRule` / `TitleCleanupRule`）。兩組必須明確提供；
@@ -62,9 +43,8 @@ Host/Session；stale/UNKNOWN 仍允許保留及編輯草稿，但 unresolved rec
 阻擋 Save，不能藉此更新 base、清除 outcome、盲目 retry 或自動 rebase。
 本 API 不做 Store IO、Save/Reload、Controller activation 或媒體 planning；清理成空
 歌曲標題仍由 planning-time validation 處理。這不是跨檔案 atomic transaction。
-此 API 本身不新增 Main Window 接線、Legacy Import 或 Mode Switching。
 
-### Combined-form draft API — Slice 4B-1
+### Combined-form draft API
 
 `TemplateManagerHost.update_forms(*, template_operation, artist_aliases,
 title_cleanup_rules, template_id=None, name=None, template=None)` 提供跨表單的單次
@@ -90,10 +70,10 @@ draft generation 增加一次，原 CAS base/revision/default/其他 Templates �
 Admission、reentrancy、stale/UNKNOWN 保留草稿及阻擋 Save 的政策與 4A 相同。
 
 既有 add/edit/delete/update_rules/Save/Reload/Discard 不變。不接收任意完整 Library，
-不提供刪除/變更 default/Binding/activation 的旁路。Dialog 的跨分頁操作使用此 API，
+不提供刪除/變更 default 或 activation 的旁路。Dialog 的跨分頁操作使用此 API，
 不以多次 setter 模擬完整更新。
 
-### Shared Rules GUI — Slice 4B-2
+### Rules GUI
 
 同一個 Dialog 提供「範本」、「藝人別名」、「標題清理」三個分頁，共用一個
 Host/Session/Library draft，以及 Apply/Save/Reload/Discard/Close。Alias 支援新增、
@@ -117,7 +97,7 @@ identity；普通 refresh 保留同一份輸入的診斷，編輯、來源變更
 表單保留原來源 token 與 Rules baseline；Reload 不讓過時 working rows 直接取得新
 token。Clean Reload 同步乾淨表單；dirty rows/draft 保留，必須明確採用已讀取結果，
 不得 silent rebase。Stale/UNKNOWN 仍先 reconciliation read，再明確處理草稿。
-Library Save 不等於 Application Review/Adoption，Dialog 不改 Controller active config。
+Catalog Host 在接受目前保存結果後更新 Controller，Dialog 只管理表單。
 
 所有確認保存完整跨頁 checkpoint、Session observation identity 與 monotonic edit
 generation；即使輸入 A→B→A，舊同意也失效。確認期間阻止重入的 Dialog/Window
@@ -186,58 +166,5 @@ reconciliation、dirty prompts、selection protection、callback ownership 與 d
 recovery。原生 integration 以 repository 外隔離 Windows NTFS 目錄執行正式 Store
 Load/Save/hash verification，無真實 APPDATA、Binding 或 audio writes，不修改 ACL。
 
-另有正式 Main Window integration tests，涵蓋獨立 App Review、明確 Adoption、
-Close Coordination 與隔離路徑的 native Store round-trip。
-Store 的 NTFS/CAS/atomic-publication 與 failure guarantees 仍以
-[naming-library-store.md](naming-library-store.md) 為準；Session contract 見
-[naming-session.md](naming-session.md)，Library CRUD 見 [naming-library.md](naming-library.md)。
-
-## Integration foundation — 3B-3B2a
-
-`ManagerTerminalNotice` 是 frozen、typed 的 Session outcome projection，包含
-readonly owner ID、原 StoreResult 與 operation ID/path/kind/outcome projections。
-`confirmed_committed` 只表示原 outcome 為 COMMITTED，不代表 Controller activation。
-`terminal` signal 在 Session acceptance 與 Host observation 完成後才發出；duplicate/
-foreign delivery 不發出新通知。`terminal_notices` 直接投影 Session 的最近 32 筆
-outcomes，不增加第二套結果資料庫；unresolved reconciliation 仍由 Session 保留。
-同步 submission rejection 亦提供原 NOT_COMMITTED 通知，不偽裝保存成功。
-
-Constructor 本身不是來源證明。`owns_terminal_notice()` 核對 owner、原結果 object
-identity、Session history、generation/resource path。外部 caller 必須先以 Application
-Host 的 `register_template_manager()` 登記目前來源，再處理新的 confirmed SAVE。
-Notification receiver 不直接使用可能是 draft 的 `host.library` activation；Application
-自行背景 LOAD 並保留 dirty working text，review 後仍需明確 adoption。
-UNKNOWN/stale 不會變成 COMMITTED；reconciliation 仍只讀取，不重送原 Save。
-
-Host 的 `close_preflight(dialog=...)` 與 Dialog 的 `close_preflight()` 是無副作用的
-checkpoint。Open Dialog 必須參與，否則 Host 無法知道尚未套用的 form edits。
-Dialog 已關閉時，只核對 retained Host 仍可看到 pending/draft/unresolved state；
-ordinary Dialog close 不封閉 Host，因此仍可獨立保留或處理既有 terminal outcomes。
-
-`commit_naming_close()` 先為全部 participating Hosts 建立同一個短暫 reservation，
-才呼叫可能同步重入的 ownership validation。取得 reservation 只操作已支援 Host
-的普通欄位，不呼叫外部 predicate、不發 signal、不處理 event loop。Reservation
-與永久 closing/seal 分開；期間 Host CRUD/Save/Reload 等新 admission 被拒絕。
-Nested close 不會偷取或解除外層 reservation，也不會先永久關閉某個 owner。
-Dialog 的 ordinary close 在 reservation 期間亦拒絕，不開 prompt、不捨棄 form/draft；
-reservation 解除後恢復原有 dirty/UNKNOWN confirmation policy。
-
-最後再以 callback-free 的 local checkpoints 核對全部 owners，之後才 sealing；
-final validation 至 seal 間不執行外部 callback。任一 dirty/pending/UNKNOWN 等 veto 不會先把
-其他 owner 永久 closing。Pending 只提出 cancellation；late COMMITTED 保持原 outcome。
-Reservation 在正常、veto 與 exception 路徑均由 `finally` 解除，不能留下虛假的 busy。
-既有 terminal callback 仍可交付結果；validation 期間的 outcome/state 變更會使
-checkpoint 失效、拒絕 close，但不丟棄 COMMITTED/UNKNOWN 或 reconciliation。
-已封閉 Host 的 CRUD/Save/Reload 被拒絕。明確 `allow_unresolved=True` 是 exit warning
-consent，不會清除 reconciliation。Close checkpoint 只 weak-reference QObject owners/
-Dialog，不新增 lifetime cycle；pending callback 仍持有 Host 到正式 terminal delivery。
-
-正式 Main Window 已提供 Manager entry、adoption UI 與 exit enforcement。
-Window 列出所有 owner，納入實際 Dialog，完成 dirty/UNKNOWN consent 後，再
-取得 fresh checks 一次核對封閉；不是把 Manager Session 加入原 close-owner list。
-Dialog 使用 WindowModal `open()`，關閉後釋放 Dialog，但保留 Manager/Runner 及
-terminal/reconciliation。Selector 與 Manager 互斥，persisted selected ID 由 confirmed
-Binding 保護，失效 context 使用 `None` 禁止刪除。Library Save 不保存 Binding，
-不直接更新 Controller；App 自行 Load 後仍須明確 Adoption。Shared Alias/Cleanup
-editor 已在相同 Manager 內提供；Initialize、Legacy Import、Mode/Path Switching 未加入。
-詳細 Application seam 與 UI policy 見 [naming-application.md](naming-application.md)。
+正式 Main Window integration tests 涵蓋 Catalog activation、CRUD、關閉否決、
+pending cancellation、晚到結果、UNKNOWN 告知與 Dialog 銷毀。

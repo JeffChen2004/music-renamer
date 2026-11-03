@@ -10,9 +10,8 @@ from music_renamer_core import NamingLibraryStore, RenameExecutor, RenamePlanner
 from music_renamer_gui import app
 from music_renamer_gui.controller import BusyTask, NamingReadiness
 from music_renamer_gui.main_window import MainWindow
-from music_renamer_gui.naming_application import NamingApplicationHost
-from music_renamer_gui.naming_binding import MissingNamingBinding, NamingBindingStore
-from test_gui_naming_startup import Runner, shared, library
+from test_gui_catalog import Runner, loaded
+from music_renamer_core.naming_library_store import MissingNamingLibrary
 
 
 @pytest.fixture
@@ -51,7 +50,7 @@ def test_invalid_arguments_fail_before_gui_or_settings(monkeypatch, isolated, ca
     assert set(isolated.rglob("*")) == before
 
 
-@pytest.mark.parametrize("startup", ["pending", "legacy", "shared_pending", "shared_ready", "blocked"])
+@pytest.mark.parametrize("startup", ["pending", "missing", "ready", "blocked"])
 @pytest.mark.parametrize("with_folder", [False, True])
 def test_entrypoint_preserves_startup_and_only_selects_folder(qtbot, monkeypatch, isolated, startup, with_folder):
     folder = isolated / "中文 空白 & (歌曲) ! 100% ^"
@@ -62,9 +61,7 @@ def test_entrypoint_preserves_startup_and_only_selects_folder(qtbot, monkeypatch
         pytest.fail("startup must not plan, mutate, save or adopt")
     for owner, method in ((RenamePlanner, "plan"), (RenameExecutor, "execute"),
                           (UndoExecutor, "undo"), (NamingLibraryStore, "save"),
-                          (NamingLibraryStore, "initialize"), (NamingBindingStore, "save"),
-                          (NamingApplicationHost, "adopt_library_connection"),
-                          (NamingApplicationHost, "adopt_selection_sources")):
+                          (NamingLibraryStore, "initialize")):
         monkeypatch.setattr(owner, method, forbidden)
     class NoMediaRunner:
         submit = staticmethod(forbidden)
@@ -76,7 +73,7 @@ def test_entrypoint_preserves_startup_and_only_selects_folder(qtbot, monkeypatch
         qtbot.addWidget(window)
         windows.append(window)
         original = window.start_naming_startup
-        window.start_naming_startup = lambda: original(binding_path=isolated / "binding.json", runner=runner)
+        window.start_naming_startup = lambda: original(catalog_path=isolated / "catalog.json", runner=runner)
         return window
     class Application:
         def __init__(self, arguments):
@@ -88,17 +85,14 @@ def test_entrypoint_preserves_startup_and_only_selects_folder(qtbot, monkeypatch
             controller = window.controller
             assert window.isVisible()
             assert controller.naming_readiness is NamingReadiness.PENDING
-            if startup == "legacy":
-                runner.deliver(MissingNamingBinding(isolated / "binding.json"))
-            elif startup.startswith("shared"):
-                runner.deliver(shared(isolated))
-                if startup == "shared_ready":
-                    runner.deliver(library(isolated))
+            if startup == "missing":
+                runner.deliver(MissingNamingLibrary(isolated / "catalog.json"))
+            elif startup == "ready":
+                runner.deliver(loaded(isolated / "catalog.json"))
             elif startup == "blocked":
                 runner.deliver(code="invalid_document")
-            expected = {"pending": NamingReadiness.PENDING, "legacy": NamingReadiness.LEGACY_READY,
-                        "shared_pending": NamingReadiness.PENDING, "shared_ready": NamingReadiness.SHARED_READY,
-                        "blocked": NamingReadiness.BLOCKED}[startup]
+            expected = {"pending": NamingReadiness.PENDING, "missing": NamingReadiness.BLOCKED,
+                        "ready": NamingReadiness.CATALOG_READY, "blocked": NamingReadiness.BLOCKED}[startup]
             assert controller.naming_readiness is expected
             assert controller.selected_folder == (folder if with_folder else None)
             assert window.folder_path_edit.text() == (str(folder) if with_folder else "")
@@ -108,7 +102,7 @@ def test_entrypoint_preserves_startup_and_only_selects_folder(qtbot, monkeypatch
             assert not window.rename_button.isEnabled() and not window.undo_button.isEnabled()
             if expected in (NamingReadiness.PENDING, NamingReadiness.BLOCKED):
                 assert not window.scan_button.isEnabled()
-            if startup in ("pending", "shared_pending"):
+            if startup == "pending":
                 runner.deliver(code="cancelled")
             window.close()
             assert not window.isVisible()

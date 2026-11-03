@@ -1,19 +1,15 @@
 """Pure coordinator tests: no Qt, IO, APPDATA or controller activation."""
 
 from dataclasses import FrozenInstanceError, replace
-from pathlib import Path
 from threading import Thread
 from uuid import uuid4
 
 import pytest
 
-from music_renamer_core.naming_library import NamingLibrary, NamingLibraryError, TemplateDefinition
+from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
 from music_renamer_core.naming_library_store import LibraryToken, LoadedNamingLibrary, MissingNamingLibrary
-from music_renamer_gui.naming_binding import (
-    BindingToken, LoadedNamingBinding, MissingNamingBinding, NamingBinding, NamingMode,
-)
 from music_renamer_gui.naming_session import (
-    BindingDraft, ErrorDetail, LibraryDraft, NamingSession, NamingSessionError, Operation,
+    ErrorDetail, LibraryDraft, NamingSession, NamingSessionError, Operation,
     Outcome, Reconciliation, Resource, SessionState, StoreFailure, StoreRequest,
     StoreResult, SubmissionRejected, Unavailable,
 )
@@ -33,8 +29,7 @@ class ManualRunner:
 @pytest.fixture
 def setup(tmp_path):
     runner = ManualRunner()
-    session = NamingSession(runner, binding_path=tmp_path / "binding.json")
-    session.set_binding_draft(NamingBinding(NamingMode.SHARED, str(tmp_path / "library.json"), "builtin.music-renamer"))
+    session = NamingSession(runner, library_path=tmp_path / "library.json")
     return session, runner
 
 
@@ -62,9 +57,9 @@ def raises(code, action):
 
 def test_constructor_pure_and_no_implicit_operation(tmp_path):
     runner = ManualRunner()
-    session = NamingSession(runner, binding_path=tmp_path / "absent" / "binding.json")
+    session = NamingSession(runner, library_path=tmp_path / "absent" / "library.json")
     assert not runner.calls and session.state.pending is None
-    assert session.state.library is None and session.state.binding is None
+    assert session.state.library is None
     assert list(tmp_path.iterdir()) == []
 
 
@@ -74,7 +69,7 @@ def test_missing_and_unavailable_are_not_default_library(setup):
     runner.finish(StoreResult(request, Outcome.READ_ONLY, MissingNamingLibrary(request.path)))
     assert isinstance(session.state.library, MissingNamingLibrary)
     assert session.state.library_draft is None
-    request = session.reload(Resource.LIBRARY)
+    request = session.load_library()
     runner.finish(failure(request, "invalid_document", Outcome.READ_ONLY))
     assert isinstance(session.state.library, Unavailable)
     assert session.state.library.failure.code == "invalid_document"
@@ -97,15 +92,14 @@ def test_explicit_init_and_store_revision_is_not_caller_incremented(setup):
     assert session.state.library_draft.base_token.revision == 1
 
 
-def test_stale_load_path_and_foreign_resource_do_not_apply(setup, tmp_path):
+def test_foreign_path_does_not_consume_library_load(setup, tmp_path):
     session, runner = setup
     request = session.load_library()
-    session.set_binding_draft(NamingBinding(NamingMode.SHARED, str(tmp_path / "other.json"), "builtin.downloader"))
     foreign = replace(request, path=tmp_path / "foreign.json")
     assert not session.accept_result(StoreResult(foreign, Outcome.READ_ONLY, loaded(foreign.path)))
     assert session.state.pending == request
     runner.finish(StoreResult(request, Outcome.READ_ONLY, loaded(request.path)))
-    assert session.state.library is None
+    assert session.state.library.token.path == request.path
     assert session.state.outcomes[-1].request == request
     assert session.state.pending is None
 
@@ -113,7 +107,7 @@ def test_stale_load_path_and_foreign_resource_do_not_apply(setup, tmp_path):
 def test_load_after_new_draft_cannot_overwrite_or_rebase(setup):
     session, runner = setup
     base = seed(session, runner)
-    request = session.reload(Resource.LIBRARY)
+    request = session.load_library()
     session.set_library_draft(session.state.library_draft.library.edit_template("custom.one", template="{title}"))
     draft = session.state.library_draft
     runner.finish(StoreResult(request, Outcome.READ_ONLY, loaded(request.path, 1)))
@@ -126,28 +120,11 @@ def test_reload_observation_does_not_rebase_dirty_draft(setup):
     session, runner = setup
     base = seed(session, runner)
     draft = session.state.library_draft
-    request = session.reload(Resource.LIBRARY)
+    request = session.load_library()
     runner.finish(StoreResult(request, Outcome.READ_ONLY, loaded(request.path, 2)))
     assert session.state.library.token.revision == 2
     assert session.state.library_draft is draft and draft.base_token is base.token
     assert session.save_library().expected == base.token
-
-
-@pytest.mark.parametrize("mode", [NamingMode.SHARED, NamingMode.LEGACY_LOCAL])
-def test_stale_save_committed_record_preserves_old_path_draft(setup, tmp_path, mode):
-    session, runner = setup
-    seed(session, runner)
-    draft = session.state.library_draft
-    request = session.save_library()
-    raises("busy", lambda: session.set_library_draft(draft.library))
-    binding = NamingBinding(mode, str(tmp_path / "new.json"), "builtin.downloader") if mode is NamingMode.SHARED else NamingBinding()
-    session.set_binding_draft(binding)  # Changes generation during Library write.
-    committed = LoadedNamingLibrary(replace(draft.library, revision=1), LibraryToken(request.path, 1, "1" * 64))
-    runner.finish(StoreResult(request, Outcome.COMMITTED, committed))
-    assert session.state.library_draft is draft
-    assert session.state.library is None
-    assert session.state.outcomes[-1].observation is committed
-    raises("draft_path_mismatch", session.save_library)
 
 
 def test_duplicate_and_foreign_session_result_do_not_release_pending(setup):
@@ -162,7 +139,7 @@ def test_duplicate_and_foreign_session_result_do_not_release_pending(setup):
     assert session.state.pending is second
 
 
-@pytest.mark.parametrize("method", ["load_library", "load_binding", "save_library", "save_binding", "initialize_library"])
+@pytest.mark.parametrize("method", ["load_library", "save_library", "initialize_library"])
 def test_single_flight_has_no_queue(setup, method):
     session, runner = setup
     session.load_library()
@@ -192,11 +169,10 @@ def test_unknown_reconcile_original_resource_no_blind_retry(setup, tmp_path):
     runner.finish(failure(request, "commit_outcome_unknown", Outcome.UNKNOWN))
     raises("reconciliation_required", session.save_library)
     raises("reload_required", lambda: session.acknowledge_reconciliation(request.operation_id))
-    session.set_binding_draft(NamingBinding(NamingMode.SHARED, str(tmp_path / "other.json"), "builtin.downloader"))
     reconcile = session.reconcile(request.operation_id)
     assert reconcile.path == request.path and reconcile.reconciliation
     runner.finish(StoreResult(reconcile, Outcome.READ_ONLY, loaded(request.path, 1)))
-    assert session.state.library is None
+    assert session.state.library.token.revision == 1
     assert session.state.library_draft is draft
     assert session.state.reconciliations[0].observed.token.revision == 1
     session.acknowledge_reconciliation(request.operation_id)
@@ -207,15 +183,13 @@ def test_unknown_reconcile_original_resource_no_blind_retry(setup, tmp_path):
 @pytest.mark.parametrize("resource, operation", [
     (Resource.LIBRARY, Operation.INITIALIZE),
     (Resource.LIBRARY, Operation.SAVE),
-    (Resource.BINDING, Operation.SAVE),
 ])
 def test_unknown_write_outcome_invariant(tmp_path, resource, operation):
-    path = tmp_path / ("library.json" if resource is Resource.LIBRARY else "binding.json")
-    candidate = NamingLibrary() if resource is Resource.LIBRARY else NamingBinding()
+    path = tmp_path / "library.json"
+    candidate = NamingLibrary()
     expected = (None if operation is Operation.INITIALIZE else
-                LibraryToken(path, 0, "0" * 64) if resource is Resource.LIBRARY else
-                MissingNamingBinding(path))
-    request = StoreRequest(resource, operation, path, 0, 0, candidate, expected)
+                LibraryToken(path, 0, "0" * 64))
+    request = StoreRequest(resource, operation, path, 0, candidate, expected)
     error = StoreFailure("commit_outcome_unknown", "verify", path)
     with pytest.raises(ValueError, match="Unknown commitment requires UNKNOWN outcome"):
         StoreResult(request, Outcome.NOT_COMMITTED, failure=error)
@@ -227,67 +201,6 @@ def test_unknown_write_outcome_invariant(tmp_path, resource, operation):
     # A confirmed pre-publication cancellation is still a legal failure result.
     cancelled = failure(request, "cancelled_before_commit")
     assert cancelled.outcome is Outcome.NOT_COMMITTED
-
-
-def test_binding_unknown_reconciliation_preserves_newer_state(setup, tmp_path):
-    session, runner = setup
-    request = session.load_binding()
-    missing = MissingNamingBinding(request.path)
-    runner.finish(StoreResult(request, Outcome.READ_ONLY, missing))
-    binding = session.state.binding_draft.binding
-    session.discard_draft(Resource.BINDING)
-    session.set_binding_draft(binding)
-    seed(session, runner)
-    request = session.save_binding()
-    # Editing the other resource is legal, and makes this write completion stale.
-    session.set_library_draft(session.state.library_draft.library.edit_template("custom.one", template="{title}"))
-    before = session.state
-    result = failure(request, "commit_outcome_unknown", Outcome.UNKNOWN)
-    assert runner.finish(result)
-    assert session.state.binding is before.binding
-    assert session.state.binding_draft is before.binding_draft
-    assert session.state.library_draft is before.library_draft
-    assert session.state.library_path == before.library_path
-    assert session.state.outcomes[-1] is result
-    requirement = session.state.reconciliations[0]
-    assert requirement.result is result
-    assert requirement.result.request.resource is Resource.BINDING
-    assert requirement.result.request.path == session.binding_path
-    calls = len(runner.calls)
-    raises("reconciliation_required", session.save_binding)
-    assert len(runner.calls) == calls
-    session.set_binding_draft(NamingBinding(NamingMode.SHARED, str(tmp_path / "new-library.json"), "builtin.downloader"))
-    newer = session.state
-    reconcile = session.reconcile(request.operation_id)
-    assert reconcile.resource is Resource.BINDING
-    assert reconcile.path == request.path and reconcile.reconciliation
-    runner.finish(StoreResult(reconcile, Outcome.READ_ONLY, missing))
-    assert session.state.binding_draft is newer.binding_draft
-    assert session.state.library_path == newer.library_path
-    assert session.state.reconciliations[0].observed is missing
-
-
-def test_binding_observation_and_library_independent_outcomes(setup):
-    session, runner = setup
-    # Binding draft created before Load intentionally has no base.
-    request = session.load_binding()
-    missing = MissingNamingBinding(request.path)
-    runner.finish(StoreResult(request, Outcome.READ_ONLY, missing))
-    raises("binding_observation_required", session.save_binding)
-    binding = session.state.binding_draft.binding
-    session.discard_draft(Resource.BINDING)
-    session.set_binding_draft(binding)
-    seed(session, runner)
-    request = session.save_library()
-    runner.finish(StoreResult(request, Outcome.COMMITTED, loaded(request.path, 1)))
-    request = session.save_binding()
-    assert request.expected is missing
-    raises("busy", lambda: session.set_binding_draft(NamingBinding()))
-    draft = session.state.binding_draft
-    runner.finish(failure(request, "stale_binding"))
-    assert session.state.binding_draft is draft
-    assert session.state.library.token.revision == 1
-    assert [x.outcome for x in session.state.outcomes[-2:]] == [Outcome.COMMITTED, Outcome.NOT_COMMITTED]
 
 
 def test_cancel_and_close_do_not_end_pending_or_erase_success(setup):
@@ -360,26 +273,13 @@ def test_models_are_frozen_and_reject_mutable_request_payload(setup):
         ErrorDetail("Error", "message", issues=[])
     with pytest.raises(TypeError):
         StoreResult(request, Outcome.READ_ONLY, {})
-    for build in (lambda: LibraryDraft(request.path, {}, None), lambda: BindingDraft({}, None),
+    for build in (lambda: LibraryDraft(request.path, {}, None),
                   lambda: SessionState(outcomes=[]), lambda: Reconciliation({}),
                   lambda: Unavailable(request.path, {})):
         with pytest.raises(TypeError):
             build()
     with pytest.raises(ValueError):
         replace(request, timeout=float("inf"))
-
-
-def test_resolution_is_explicit_candidate_not_fallback_or_activation(setup):
-    session, runner = setup
-    seed(session, runner)
-    assert session.resolve_template() == "{artist} - {title}"
-    binding = replace(session.state.binding_draft.binding, selected_template_id="custom.one")
-    session.set_binding_draft(binding)
-    assert session.resolve_template() == "【{artist}】 {title}"
-    session.set_binding_draft(replace(binding, selected_template_id="missing.id"))
-    with pytest.raises(NamingLibraryError) as caught:
-        session.resolve_template()
-    assert caught.value.code == "missing_template"
 
 
 def test_outcome_history_is_bounded_but_unknown_requirement_survives(setup):
@@ -394,30 +294,10 @@ def test_outcome_history_is_bounded_but_unknown_requirement_survives(setup):
     assert session.state.reconciliations[0].result.request.operation_id == request.operation_id
 
 
-def test_binding_commit_then_library_failure_are_independent(setup):
-    session, runner = setup
-    request = session.load_binding()
-    runner.finish(StoreResult(request, Outcome.READ_ONLY, MissingNamingBinding(request.path)))
-    binding = session.state.binding_draft.binding
-    session.discard_draft(Resource.BINDING)
-    session.set_binding_draft(binding)
-    request = session.save_binding()
-    committed = LoadedNamingBinding(binding, BindingToken(request.path, "1" * 64))
-    runner.finish(StoreResult(request, Outcome.COMMITTED, committed))
-    seed(session, runner)
-    draft = session.state.library_draft
-    request = session.save_library()
-    runner.finish(failure(request, "permission_denied"))
-    assert session.state.binding is committed and session.state.binding_draft.base is committed
-    assert session.state.library_draft is draft
-    assert any(x.observation is committed for x in session.state.outcomes)
-
-
 def test_new_session_cannot_accept_another_sessions_result(setup):
     session, runner = setup
     first = session.load_library()
-    other = NamingSession(ManualRunner(), binding_path=session.binding_path)
-    other.set_binding_draft(session.state.binding_draft.binding)
+    other = NamingSession(ManualRunner(), library_path=session.state.library_path)
     second = other.load_library()
     assert first.operation_id != second.operation_id
     assert not other.accept_result(StoreResult(first, Outcome.READ_ONLY, loaded(first.path)))
@@ -425,7 +305,7 @@ def test_new_session_cannot_accept_another_sessions_result(setup):
 
 
 @pytest.mark.parametrize("changes", [
-    {"binding_generation": True}, {"draft_generation": -1}, {"timeout": True},
+    {"draft_generation": -1}, {"timeout": True},
     {"operation_id": "uuid"}, {"expected": {}}, {"candidate": []},
 ])
 def test_invalid_request_fields_rejected(setup, changes):

@@ -1,7 +1,6 @@
 """Lean Catalog production wiring; isolated settings, no real media."""
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
 
 import pytest
 from PySide6.QtWidgets import QInputDialog, QFileDialog
@@ -10,7 +9,7 @@ from music_renamer_core import ArtistAliasRule, TitleCleanupRule, TitleCleanupRu
 from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
 from music_renamer_core.naming_library_store import NamingLibraryStore, MissingNamingLibrary, LoadedNamingLibrary, LibraryToken
 from music_renamer_gui.catalog import CatalogHost, CatalogManagerDialog, LegacyImportReader, default_catalog_path
-from music_renamer_gui.catalog_window import CatalogMainWindow
+from music_renamer_gui.main_window import MainWindow
 from music_renamer_gui.controller import ApplicationController, NamingReadiness, BusyTask
 from music_renamer_gui.naming_session import Operation, Outcome, StoreResult, StoreFailure, NamingSessionError
 from music_renamer_gui.naming_store_runner import execute_store_request
@@ -50,7 +49,7 @@ def setup(qtbot, tmp_path, library=None):
     runner = Runner()
     controller = ApplicationController(extraction_rules=ExtractionRuleConfig(True, False),
                                        naming_readiness=NamingReadiness.PENDING)
-    window = CatalogMainWindow(controller)
+    window = MainWindow(controller)
     qtbot.addWidget(window)
     path = tmp_path / "catalog.json"
     window.start_naming_startup(catalog_path=path, runner=runner)
@@ -70,12 +69,10 @@ def test_missing_setup_cancel_no_io_and_lean_controls(qtbot, tmp_path):
     window, controller, runner = setup(qtbot, tmp_path)
     assert default_catalog_path() == Path(__import__('os').environ['APPDATA']) / 'Music Renamer/naming-settings.json'
     assert controller.naming_readiness is NamingReadiness.BLOCKED
-    assert window.naming_host.session.state.binding is None
-    assert window.naming_host.session.state.binding_draft is None
     assert not controller.naming_ready
     assert window.manager_button.text() == "管理命名設定…"
-    for control in (window.alias_button, window.title_cleanup_button, window.shared_library_button, window.adopt_button):
-        assert control.isHidden() and control.parent() is None
+    for name in ('alias_button', 'title_cleanup_button', 'shared_library_button', 'adopt_button'):
+        assert not hasattr(window, name)
     assert window.extraction_button.text() == "標題擷取…"
     window._manager_requested()
     dialog = window.manager_dialog
@@ -284,29 +281,26 @@ def test_help_hover_and_keyboard_activation(qtbot, tmp_path):
 
 
 def test_real_background_startup_single_source_no_binding(qtbot, tmp_path, monkeypatch):
-    from music_renamer_gui.naming_binding import NamingBindingStore
     from music_renamer_gui.settings import default_settings_path
-    def forbidden(*args, **kwargs):
-        pytest.fail('Catalog startup must not use a Binding')
-    monkeypatch.setattr(NamingBindingStore, 'load', forbidden)
-    monkeypatch.setattr(NamingBindingStore, 'save', forbidden)
     original_extraction = ExtractionRuleConfig(True, True)
     ApplicationSettingsStore().save(ApplicationSettings(
         artist_aliases=(ArtistAliasRule('legacy', 'unused'),), extraction_rules=original_extraction))
     old_bytes = default_settings_path().read_bytes()
+    retired_binding = default_settings_path().with_name("naming-binding.json")
+    retired_binding.write_bytes(b"retired binding must not be read or rewritten")
     path = default_catalog_path()
     NamingLibraryStore(path).initialize(NamingLibrary(artist_aliases=(ArtistAliasRule('catalog', 'used'),)))
     before = path.read_bytes()
     controller = ApplicationController(extraction_rules=original_extraction, naming_readiness=NamingReadiness.PENDING)
-    window = CatalogMainWindow(controller)
+    window = MainWindow(controller)
     qtbot.addWidget(window)
     window.start_naming_startup()
     qtbot.waitUntil(lambda: controller.naming_ready)
     assert controller.artist_alias_rules == (ArtistAliasRule('catalog', 'used'),)
     assert controller.extraction_rules == original_extraction
-    assert window.naming_host.session.state.binding is None
     assert controller.active_plan is None and controller.selected_folder is None
     assert path.read_bytes() == before and default_settings_path().read_bytes() == old_bytes
+    assert retired_binding.read_bytes() == b"retired binding must not be read or rewritten"
     assert window.close()
 
 
@@ -349,7 +343,7 @@ def test_invalid_catalog_fails_closed_without_replacement(qtbot, tmp_path):
     path = tmp_path/'bad-catalog.json'
     path.write_text('{broken', encoding='utf8')
     controller = ApplicationController(naming_readiness=NamingReadiness.PENDING)
-    window = CatalogMainWindow(controller)
+    window = MainWindow(controller)
     qtbot.addWidget(window)
     window.start_naming_startup(catalog_path=path)
     qtbot.waitUntil(lambda: controller.naming_readiness is NamingReadiness.BLOCKED)
@@ -379,6 +373,49 @@ def test_selection_only_committed_then_persisted_and_working_text_is_temporary(q
     runner.deliver(loaded(tmp_path/'catalog.json', replace(candidate, revision=1)), outcome=Outcome.COMMITTED)
     assert controller.template_text == '{title}'
     assert host.active.library.default_template_id == 'custom.one'
+
+
+@pytest.mark.parametrize('change', ['revision', 'readiness', 'media', 'owner'])
+def test_selector_confirmation_rejects_obsolete_intent(qtbot, tmp_path, monkeypatch, change):
+    library = NamingLibrary(templates=(TemplateDefinition('custom.one', 'One', '{title}'),))
+    window, controller, runner = setup(qtbot, tmp_path, library)
+    host = window.naming_host
+    path = tmp_path / 'catalog.json'
+    NamingLibraryStore(path).initialize(library)
+    original_bytes = path.read_bytes()
+    original_configuration = controller.catalog_configuration
+    original_state = host.session.state
+    controller.set_template_text('{album}')
+    window.render_state()
+    confirmations = []
+
+    def confirm():
+        confirmations.append(change)
+        if change == 'revision':
+            controller.set_template_text('new {title}')
+        elif change == 'readiness':
+            controller.set_naming_readiness(NamingReadiness.BLOCKED, error='source changed')
+        elif change == 'media':
+            controller.set_busy_task(BusyTask.SCANNING)
+        else:
+            window.naming_host = None
+        return True
+
+    monkeypatch.setattr(window, '_confirm_discard_working_text', confirm)
+    index = window.template_selector.findData('custom.one')
+    try:
+        window._template_selection_requested(index)
+        assert confirmations == [change]
+        assert controller.template_text == ('new {title}' if change == 'revision' else '{album}')
+        assert controller.catalog_configuration is original_configuration
+        assert host.session.state is original_state
+        assert [request.operation for request, _, _ in runner.calls] == [Operation.LOAD]
+        assert host.last_result.outcome is Outcome.READ_ONLY
+        assert '已確認保存' not in window.naming_status_label.text()
+        assert path.read_bytes() == original_bytes
+    finally:
+        window.naming_host = host
+        controller.set_busy_task(BusyTask.NONE)
 
 
 def test_failed_selector_close_surfaces_retained_draft(qtbot, tmp_path):
@@ -425,7 +462,7 @@ def p2_noninteractive_close(request, monkeypatch):
         # A failing assertion must not leave a modal teardown prompt blocking
         # the Red run. No test implicitly approves an import/initialization.
         monkeypatch.setattr(CatalogManagerDialog, '_question', lambda *args: True)
-        monkeypatch.setattr(CatalogMainWindow, '_confirm_unresolved_exit', lambda *args: True)
+        monkeypatch.setattr(MainWindow, '_confirm_unresolved_exit', lambda *args: True)
 
 
 def test_p2_success_does_not_mask_next_pending_or_dirty(qtbot, tmp_path):

@@ -37,7 +37,7 @@ CLEANUP = (prefix("【公式】 "), suffix(" (Live)"))
 def rules_host(qapp, tmp_path):
     runner = Runner()
     host = TemplateManagerHost(library_path=tmp_path / "library.json",
-        binding_path=tmp_path / "binding.json", runner=runner, protected_template_ids=())
+        runner=runner)
     library = NamingLibrary(revision=7,
         templates=(TemplateDefinition("custom.one", "One", "{title}"),
                    TemplateDefinition("custom.two", "Two", "【{artist}】 {title}")),
@@ -73,7 +73,6 @@ def test_combined_update_preserves_complete_draft_and_original_base(rules_host, 
     assert state.library_draft.base_token is before.library_draft.base_token
     assert state.library_draft.path == before.library_draft.path
     assert state.draft_generation == before.draft_generation + 1
-    assert state.binding_generation == before.binding_generation
     assert state.library is loaded and state.outcomes is before.outcomes
     assert spy.count() == 1 and len(runner.calls) == calls
     assert loaded.library.resolve_template("custom.one").display_name == "One"
@@ -245,10 +244,10 @@ def test_unresolved_allows_draft_edit_but_not_save_or_rebase(rules_host, code, o
 
 def test_rules_edit_never_activates_or_dispatches_application_work(foundation):
     app, host, ar, mr, _, _ = foundation
-    before = app.controller.__dict__.copy(), app.session.state, app.selection_observation
+    before = app.controller.__dict__.copy(), app.session.state
     calls = len(ar.calls), len(mr.calls)
     host.update_rules(artist_aliases=ALIASES, title_cleanup_rules=CLEANUP)
-    assert (app.controller.__dict__, app.session.state, app.selection_observation) == before
+    assert (app.controller.__dict__, app.session.state) == before
     assert (len(ar.calls), len(mr.calls)) == calls
 
 
@@ -317,7 +316,7 @@ def test_first_rules_edit_save_and_reload_use_formal_session_lifecycle(rules_hos
 def test_requires_confirmed_loaded_library_without_initializing(qapp, tmp_path, missing):
     runner = Runner()
     host = TemplateManagerHost(library_path=tmp_path / "absent.json",
-        binding_path=tmp_path / "binding.json", runner=runner)
+        runner=runner)
     if missing:
         host.reload()
         runner.finish(MissingNamingLibrary(tmp_path / "absent.json"))

@@ -10,7 +10,6 @@ from music_renamer_core import ExecutionResult, TransactionOutcome, UndoOutcome,
 from music_renamer_gui.controller import ApplicationController, BusyTask
 from music_renamer_gui.main_window import MainWindow
 from music_renamer_gui.workers import UndoWorkerResult
-from test_gui_shared_library_dialog import window as connection_window
 
 
 SCOPE = "僅能復原本次啟動、目前資料夾最近一次成功改名；切換資料夾或關閉程式後無法復原。"
@@ -132,23 +131,3 @@ def test_render_does_not_submit_work_or_change_controller(view, monkeypatch):
     window.render_state()
     assert vars(controller) == before
     assert_scope(window)
-
-
-def test_connection_dialog_temporarily_blocks_button_without_losing_slot(connection_window):
-    window, runner, _ = connection_window
-    execution = record_success(window.controller)
-    window.render_state()
-    assert window.undo_button.isEnabled()
-    state, calls = window.naming_host.session.state, len(runner.calls)
-    window.shared_library_button.click()
-    dialog = window.shared_library_dialog
-    assert dialog is not None and dialog.isVisible()
-    assert_scope(window)
-    assert window.controller.derive_ui_state().undo_enabled
-    assert not window.undo_button.isEnabled()
-    assert "共享命名設定視窗開啟中" in window.undo_scope_label.text()
-    assert window.controller.undoable_execution is execution
-    dialog.reject()
-    assert window.undo_button.isEnabled()
-    assert "目前可復原" in window.undo_scope_label.text()
-    assert window.naming_host.session.state is state and len(runner.calls) == calls

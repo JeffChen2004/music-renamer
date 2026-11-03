@@ -17,11 +17,10 @@ from PySide6.QtWidgets import (
 )
 
 from music_renamer_core.naming_library import (
-    MUSIC_RENAMER_TEMPLATE_ID, NamingLibraryError, TemplateDefinition,
+    NamingLibraryError, TemplateDefinition,
 )
 from music_renamer_core.naming_library_store import LoadedNamingLibrary, MissingNamingLibrary
 from music_renamer_core.normalization import ArtistAliasRule, TitleCleanupRule
-from .naming_binding import NamingBinding, NamingMode
 from .naming_session import NamingSession, NamingSessionError, Operation, Outcome, Resource, StoreResult, Unavailable
 from .naming_store_runner import ThreadPoolStoreRunner
 from .naming_close import NamingClosePreflight
@@ -88,35 +87,21 @@ class TemplateFormOperation(Enum):
 class TemplateManagerHost(QObject):
     """A caller-owned, long-lived owner; never parent this to a short-lived Dialog.
 
-    Explicit paths only. The synthetic Binding draft sets the resource cursor,
-    not a persisted selection or application mode. No construction-time IO.
-    None protection context disables all deletion; () explicitly means no
-    known app-local selection. Callers must keep the event loop/host alive.
+    Construction performs no IO. Keep the event loop and owner alive until
+    pending requests reach a terminal result.
     """
 
     changed = Signal()
     terminal = Signal(object)
 
-    def __init__(self, *, library_path: str | Path, binding_path: str | Path,
-                 protected_template_ids: tuple[str, ...] | None = None, runner=None,
-                 catalog_only: bool = False):
+    def __init__(self, *, library_path: str | Path, runner=None):
         super().__init__()
         self._owner_thread = get_ident()
         self._owner_id = uuid4()
         self._closing = False
         self._close_reservation = None
-        if protected_template_ids is not None:
-            if not isinstance(protected_template_ids, tuple):
-                raise TypeError("Expected immutable selection protection context")
-            for template_id in protected_template_ids:
-                NamingBinding(NamingMode.SHARED, str(library_path), template_id)
-        self.protected_template_ids = protected_template_ids
         self.runner = runner if runner is not None else ThreadPoolStoreRunner()
-        self.session = NamingSession(_ObservedRunner(self), binding_path=binding_path,
-                                     library_path=library_path if catalog_only else None)
-        if not catalog_only:
-            self.session.set_binding_draft(NamingBinding(
-                NamingMode.SHARED, str(library_path), MUSIC_RENAMER_TEMPLATE_ID))
+        self.session = NamingSession(_ObservedRunner(self), library_path=library_path)
         self.last_result = None
         self.last_result_current = False
         self.delivery_failure = None
@@ -124,8 +109,7 @@ class TemplateManagerHost(QObject):
 
     def receive(self, result, callback):
         state = self.session.state
-        current = (result.request.binding_generation == state.binding_generation
-                   and result.request.draft_generation == state.draft_generation
+        current = (result.request.draft_generation == state.draft_generation
                    and result.request.path == state.library_path)
         try:
             accepted = callback(result)
@@ -167,7 +151,6 @@ class TemplateManagerHost(QObject):
                 and any(result is notice.result for result in state.outcomes)
                 and notice.result.request.resource is Resource.LIBRARY
                 and notice.path == state.library_path
-                and notice.result.request.binding_generation == state.binding_generation
                 and notice.result.request.draft_generation == state.draft_generation)
 
     def close_preflight(self, *, dialog=None):
@@ -305,10 +288,6 @@ class TemplateManagerHost(QObject):
 
     def delete(self, template_id, *, replacement_default_id=None):
         library = self._draft()
-        if self.protected_template_ids is None:
-            raise NamingSessionError("selection_context_required")
-        if template_id in self.protected_template_ids:
-            raise NamingSessionError("selected_template_protected")
         self._apply(library.delete_template(template_id, replacement_default_id=replacement_default_id))
 
     def reload(self):
@@ -333,8 +312,7 @@ class TemplateManagerHost(QObject):
             new_result = self.last_result is not state.outcomes[-1]
             self.last_result = state.outcomes[-1]
             self.last_result_current = (
-                request.binding_generation == state.binding_generation
-                and request.draft_generation == state.draft_generation)
+                request.draft_generation == state.draft_generation)
             if new_result:
                 self.terminal.emit(ManagerTerminalNotice(self.owner_id, self.last_result))
         self.changed.emit()
@@ -363,8 +341,6 @@ class TemplateManagerHost(QObject):
 
 _MESSAGES = {
     "protected_template": "內建範本不可修改或刪除；請先複製。",
-    "selection_context_required": "未提供可靠的選取資訊，因此禁止刪除。",
-    "selected_template_protected": "此範本是本應用程式已保存的選取項目，不能刪除。",
     "default_replacement_required": "刪除預設範本前，請明確選擇替代預設。",
     "missing_template": "範本或替代預設不存在。",
     "invalid_template": "檔名格式語法無效。",
@@ -726,11 +702,7 @@ class TemplateManagerDialog(QDialog):
         self.add_button.setEnabled(editable)
         self.copy_button.setEnabled(editable and self._selected_id is not None)
         self.apply_button.setEnabled(editable and self.form_dirty)
-        protected = self.host.protected_template_ids
-        self.delete_button.setEnabled(editable and self._selected_id is not None and not builtin
-                                      and protected is not None and self._selected_id not in protected)
-        self.delete_button.setToolTip("未提供可靠 selection context，禁止刪除。" if protected is None else
-                                     "已保存的選取範本不能刪除。" if self._selected_id in protected else "")
+        self.delete_button.setEnabled(editable and self._selected_id is not None and not builtin)
         self.save_button.setEnabled(editable and (self.host.dirty or self.form_dirty) and not state.reconciliations)
         self.reload_button.setEnabled(idle)
         self.reset_button.setEnabled(editable and all(x.observed == state.library for x in state.reconciliations))
@@ -789,7 +761,6 @@ class TemplateManagerDialog(QDialog):
             if (not isValid(self) or self.host is not host or not host.terminal_owner_available
                     or generation != self._form_generation
                     or after.draft_generation != state.draft_generation + 1
-                    or after.binding_generation != state.binding_generation
                     or after.library is not state.library):
                 raise NamingSessionError("form_changed")
             self._sync_rules()

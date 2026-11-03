@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog
 
 from music_renamer_core import (
     ArtistAliasNormalizer,
@@ -13,8 +12,6 @@ from music_renamer_core import (
     TrackMetadata,
 )
 from music_renamer_gui.controller import ApplicationController
-from music_renamer_gui.main_window import MainWindow
-from music_renamer_gui.settings import ArtistAliasSettingsStore
 from music_renamer_gui.table_model import PreviewTableModel
 
 
@@ -155,123 +152,3 @@ def test_alias_collision_remains_a_core_error_and_disables_gui_rename(
         for row in range(2)
     )
     assert not controller.derive_ui_state().rename_enabled
-
-
-def test_window_applies_accepted_aliases_and_invalidates_preview(
-    qtbot, monkeypatch, tmp_path: Path
-) -> None:
-    saved_rules = (ArtistAliasRule("Raw", "Canonical"),)
-
-    class AcceptedDialog:
-        def __init__(self, rules, settings, parent) -> None:
-            self.saved_rules = saved_rules
-
-        def exec(self):
-            return QDialog.DialogCode.Accepted
-
-    controller = ApplicationController()
-    controller.select_folder(tmp_path)
-    source = tmp_path / "source.opus"
-    source.write_bytes(b"source")
-    plan = _plan(
-        [source],
-        {"source.opus": TrackMetadata(artist="Raw", title="Song")},
-        (),
-    )
-    controller.accept_plan(plan, revision=controller.input_revision)
-    revision = controller.input_revision
-    store = ArtistAliasSettingsStore(tmp_path / "settings.json")
-    monkeypatch.setattr(
-        "music_renamer_gui.main_window.ArtistAliasDialog",
-        AcceptedDialog,
-    )
-    window = MainWindow(controller, alias_settings=store)
-    qtbot.addWidget(window)
-
-    qtbot.mouseClick(window.alias_button, Qt.MouseButton.LeftButton)
-
-    assert controller.artist_alias_rules == saved_rules
-    assert controller.input_revision == revision + 1
-    assert controller.active_plan is None
-    assert not window.rename_button.isEnabled()
-
-
-def test_identical_accepted_aliases_preserve_current_preview(
-    qtbot, monkeypatch, tmp_path: Path
-) -> None:
-    rules = (ArtistAliasRule("Raw", "Canonical"),)
-
-    class AcceptedDialog:
-        def __init__(self, existing, settings, parent) -> None:
-            self.saved_rules = rules
-
-        def exec(self):
-            return QDialog.DialogCode.Accepted
-
-    source = tmp_path / "source.opus"
-    source.write_bytes(b"source")
-    controller = ApplicationController(artist_alias_rules=rules)
-    controller.select_folder(tmp_path)
-    plan = _plan(
-        [source],
-        {source.name: TrackMetadata(artist="Raw", title="Song")},
-        rules,
-    )
-    controller.accept_plan(plan, revision=controller.input_revision)
-    revision = controller.input_revision
-    monkeypatch.setattr(
-        "music_renamer_gui.main_window.ArtistAliasDialog",
-        AcceptedDialog,
-    )
-    window = MainWindow(
-        controller,
-        alias_settings=ArtistAliasSettingsStore(tmp_path / "settings.json"),
-    )
-    qtbot.addWidget(window)
-
-    qtbot.mouseClick(window.alias_button, Qt.MouseButton.LeftButton)
-
-    assert controller.input_revision == revision
-    assert controller.active_plan is plan
-    assert window.preview_model.rowCount() == 1
-    assert window.rename_button.isEnabled()
-
-
-def test_cancelled_alias_dialog_preserves_controller_and_preview(
-    qtbot, monkeypatch, tmp_path: Path
-) -> None:
-    class CancelledDialog:
-        saved_rules = None
-
-        def __init__(self, rules, settings, parent) -> None:
-            pass
-
-        def exec(self):
-            return QDialog.DialogCode.Rejected
-
-    source = tmp_path / "source.opus"
-    source.write_bytes(b"source")
-    controller = ApplicationController()
-    controller.select_folder(tmp_path)
-    plan = _plan(
-        [source],
-        {source.name: TrackMetadata(artist="Raw", title="Song")},
-        (),
-    )
-    controller.accept_plan(plan, revision=controller.input_revision)
-    revision = controller.input_revision
-    monkeypatch.setattr(
-        "music_renamer_gui.main_window.ArtistAliasDialog",
-        CancelledDialog,
-    )
-    window = MainWindow(
-        controller,
-        alias_settings=ArtistAliasSettingsStore(tmp_path / "settings.json"),
-    )
-    qtbot.addWidget(window)
-
-    qtbot.mouseClick(window.alias_button, Qt.MouseButton.LeftButton)
-
-    assert controller.artist_alias_rules == ()
-    assert controller.input_revision == revision
-    assert controller.active_plan is plan

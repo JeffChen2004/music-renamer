@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 
 from .controller import ApplicationController, NamingReadiness
-from .catalog_window import CatalogMainWindow as MainWindow
+from .main_window import MainWindow
 from .settings import (
     ApplicationSettings,
     ApplicationSettingsError,
