@@ -261,11 +261,13 @@ class StoreRunner(Protocol):
 class NamingSession:
     """Owner-thread state machine. Constructing a session never dispatches IO."""
 
-    def __init__(self, runner: StoreRunner, *, binding_path: str | Path) -> None:
+    def __init__(self, runner: StoreRunner, *, binding_path: str | Path,
+                 library_path: str | Path | None = None) -> None:
         self._runner = runner
         self.binding_path = _path(binding_path)
         self._owner = get_ident()
-        self._state = SessionState()
+        # A Catalog owns its Library directly, without a synthetic Binding.
+        self._state = SessionState(library_path=None if library_path is None else _path(library_path))
         self._cancellation: Event | None = None
 
     @property

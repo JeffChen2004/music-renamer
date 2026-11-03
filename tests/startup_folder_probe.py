@@ -15,6 +15,8 @@ from music_renamer_gui import app
 from music_renamer_gui.controller import BusyTask, NamingReadiness
 from music_renamer_gui.naming_application import NamingApplicationHost
 from music_renamer_gui.naming_binding import MissingNamingBinding, NamingBindingStore
+from music_renamer_core.naming_library import NamingLibrary
+from music_renamer_core.naming_library_store import LoadedNamingLibrary, LibraryToken
 from music_renamer_gui.naming_session import Outcome, StoreResult
 
 
@@ -33,7 +35,8 @@ for owner, method in ((RenamePlanner, "plan"), (RenameExecutor, "execute"),
 class Runner:
     def submit(self, request, cancellation, callback):
         QTimer.singleShot(0, lambda: callback(StoreResult(
-            request, Outcome.READ_ONLY, MissingNamingBinding(request.path))))
+            request, Outcome.READ_ONLY, LoadedNamingLibrary(
+                NamingLibrary(), LibraryToken(request.path, 0, "a" * 64)))))
 
 
 class Window(app.MainWindow):
@@ -48,7 +51,7 @@ class Window(app.MainWindow):
         self.naming_host.changed.connect(self.schedule_verification)
 
     def schedule_verification(self):
-        if self.isVisible() and self.controller.naming_readiness is NamingReadiness.LEGACY_READY:
+        if self.isVisible() and self.controller.naming_readiness is NamingReadiness.CATALOG_READY:
             QTimer.singleShot(0, self.verify)
 
     def show(self):
@@ -62,7 +65,7 @@ class Window(app.MainWindow):
             controller = self.controller
             expected = os.environ["MUSIC_RENAMER_B1_FOLDER"]
             assert self.folder_path_edit.text() == expected
-            assert controller.naming_readiness is NamingReadiness.LEGACY_READY
+            assert controller.naming_readiness is NamingReadiness.CATALOG_READY
             assert controller.busy_task is BusyTask.NONE and controller.active_plan is None
             assert controller.latest_execution is None and controller.latest_undo is None
             assert not self.rename_button.isEnabled() and not self.undo_button.isEnabled()

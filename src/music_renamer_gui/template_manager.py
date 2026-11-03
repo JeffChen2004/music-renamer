@@ -98,7 +98,8 @@ class TemplateManagerHost(QObject):
     terminal = Signal(object)
 
     def __init__(self, *, library_path: str | Path, binding_path: str | Path,
-                 protected_template_ids: tuple[str, ...] | None = None, runner=None):
+                 protected_template_ids: tuple[str, ...] | None = None, runner=None,
+                 catalog_only: bool = False):
         super().__init__()
         self._owner_thread = get_ident()
         self._owner_id = uuid4()
@@ -111,9 +112,11 @@ class TemplateManagerHost(QObject):
                 NamingBinding(NamingMode.SHARED, str(library_path), template_id)
         self.protected_template_ids = protected_template_ids
         self.runner = runner if runner is not None else ThreadPoolStoreRunner()
-        self.session = NamingSession(_ObservedRunner(self), binding_path=binding_path)
-        self.session.set_binding_draft(NamingBinding(
-            NamingMode.SHARED, str(library_path), MUSIC_RENAMER_TEMPLATE_ID))
+        self.session = NamingSession(_ObservedRunner(self), binding_path=binding_path,
+                                     library_path=library_path if catalog_only else None)
+        if not catalog_only:
+            self.session.set_binding_draft(NamingBinding(
+                NamingMode.SHARED, str(library_path), MUSIC_RENAMER_TEMPLATE_ID))
         self.last_result = None
         self.last_result_current = False
         self.delivery_failure = None

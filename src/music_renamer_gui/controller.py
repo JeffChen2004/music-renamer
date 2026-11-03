@@ -120,6 +120,7 @@ class PreflightDisposition(str, Enum):
 
 
 class NamingReadiness(str, Enum):
+    CATALOG_READY = "catalog_ready"
     PENDING = "pending"
     LEGACY_READY = "legacy_ready"
     SHARED_READY = "shared_ready"
@@ -226,6 +227,7 @@ class ApplicationController:
         self.naming_error: str | None = None
         self.naming_generation = 0
         self.naming_configuration: NamingConfigurationSnapshot | None = None
+        self.catalog_configuration = None
         self._plan_naming_generation: int | None = None
         self._active_scan_generation: int | None = None
         self._active_preflight_generation: int | None = None
@@ -255,7 +257,8 @@ class ApplicationController:
 
     @property
     def naming_ready(self) -> bool:
-        return self.naming_readiness in (NamingReadiness.LEGACY_READY, NamingReadiness.SHARED_READY)
+        return self.naming_readiness in (NamingReadiness.LEGACY_READY, NamingReadiness.SHARED_READY,
+                                        NamingReadiness.CATALOG_READY)
 
     def set_naming_readiness(self, readiness: NamingReadiness, *, error: str | None = None) -> bool:
         """Source availability only; never drops an in-flight mutation outcome."""
@@ -265,6 +268,8 @@ class ApplicationController:
             raise NamingActivationError("invalid_readiness_error")
         if readiness is NamingReadiness.SHARED_READY and self.naming_configuration is None:
             raise NamingActivationError("shared_configuration_required")
+        if readiness is NamingReadiness.CATALOG_READY and self.catalog_configuration is None:
+            raise NamingActivationError("catalog_configuration_required")
         if readiness is NamingReadiness.LEGACY_READY and self.naming_configuration is not None:
             raise NamingActivationError("legacy_activation_not_supported")
         if (readiness, error) == (self.naming_readiness, self.naming_error):
@@ -290,6 +295,35 @@ class ApplicationController:
         self.artist_alias_rules, self.title_cleanup_rules, self.extraction_rules = aliases, cleanup, extraction
         self.naming_configuration = snapshot
         self.naming_readiness, self.naming_error = NamingReadiness.SHARED_READY, None
+        if changed:
+            self.input_revision += 1
+        if changed or source_changed or gate_changed:
+            self.naming_generation += 1
+            self._invalidate_plan()
+            self.latest_preflight = None
+            self.batch_message = "尚無預覽"
+        return changed
+
+    def apply_catalog_configuration(self, observation: LoadedNamingLibrary) -> bool:
+        """Activate one confirmed Catalog atomically; Extraction remains app-local."""
+        if self.busy_task is not BusyTask.NONE:
+            raise NamingActivationError("media_busy")
+        if not isinstance(observation, LoadedNamingLibrary):
+            raise NamingActivationError("invalid_configuration")
+        library = observation.library
+        template = library.resolve_template(library.default_template_id).template
+        validation = validate_filename_template(template)
+        aliases = validate_artist_alias_rules(library.artist_aliases).normalized_rules
+        cleanup = validate_title_cleanup_rules(library.title_cleanup_rules).normalized_rules
+        changed = (template, aliases, cleanup) != (
+            self.template_text, self.artist_alias_rules, self.title_cleanup_rules)
+        source_changed = observation != self.catalog_configuration
+        gate_changed = self.naming_readiness is not NamingReadiness.CATALOG_READY
+        self.template_text, self.template_validation = template, validation
+        self.artist_alias_rules, self.title_cleanup_rules = aliases, cleanup
+        self.catalog_configuration = observation
+        self.naming_configuration = None
+        self.naming_readiness, self.naming_error = NamingReadiness.CATALOG_READY, None
         if changed:
             self.input_revision += 1
         if changed or source_changed or gate_changed:

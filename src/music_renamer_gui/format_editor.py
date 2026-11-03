@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from functools import partial
 
+from PySide6.QtCore import Qt
+
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -135,7 +138,14 @@ class FilenameFormatEditor(QWidget):
 
         self.more_fields_button = QPushButton("更多欄位…")
         self.more_fields_button.setCheckable(True)
-        root_layout.addWidget(self.more_fields_button)
+        help_row = QHBoxLayout()
+        help_row.addWidget(self.more_fields_button)
+        self.help_button = QPushButton("ℹ")
+        self.help_button.setAccessibleName("檔名格式說明")
+        self.help_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        help_row.addWidget(self.help_button)
+        help_row.addStretch(1)
+        root_layout.addLayout(help_row)
 
         self.more_fields_widget = QWidget()
         more_layout = QGridLayout(self.more_fields_widget)
@@ -161,7 +171,11 @@ class FilenameFormatEditor(QWidget):
             "請將前導空格、括號與分隔符號一起放入 Optional 區段。"
         )
         self.help_label.setWordWrap(True)
-        root_layout.addWidget(self.help_label)
+        self.help_label.hide()
+        self.help_button.setToolTip(self.help_label.text())
+        self.help_button.clicked.connect(lambda: QToolTip.showText(
+            self.help_button.mapToGlobal(self.help_button.rect().bottomLeft()),
+            self.help_label.text(), self.help_button))
 
     def _add_field_buttons(
         self,

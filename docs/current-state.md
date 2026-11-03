@@ -1,5 +1,9 @@
 # Music Renamer — Current State
 
+> Lean Stage 2 工作樹更新：正式入口已改用單一 Renamer-owned Catalog；最新契約見
+> [naming-catalog.md](naming-catalog.md)。下文 Shared／Legacy 啟動與 GUI 描述是 Lean 前歷史快照，
+> 不再描述正式入口；其中 HEAD／branch／驗收數字也不可當作目前 Git 狀態。
+
 狀態快照：2026-11-02；GUI UX Slice 1–3 完成後，基準 HEAD 為 `9a2f73cf4e8fd2b4a2ca75bef2ce6b1a2939399f`（`main`）。這是新對話的壓縮上下文，不是 changelog、roadmap 或新的實作授權。已確認事實以 source／contracts／Git 查核為據；歷史驗收另行標示，建議工作不等於授權。開始工作前仍需重新確認 Git 狀態；本文件不取代 authoritative references。
 
 ## 1. Purpose

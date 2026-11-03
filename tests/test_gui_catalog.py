@@ -1,0 +1,591 @@
+"""Lean Catalog production wiring; isolated settings, no real media."""
+from dataclasses import replace
+from pathlib import Path
+from threading import Event
+
+import pytest
+from PySide6.QtWidgets import QInputDialog, QFileDialog
+
+from music_renamer_core import ArtistAliasRule, TitleCleanupRule, TitleCleanupRuleKind, RenamePlan
+from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
+from music_renamer_core.naming_library_store import NamingLibraryStore, MissingNamingLibrary, LoadedNamingLibrary, LibraryToken
+from music_renamer_gui.catalog import CatalogHost, CatalogManagerDialog, LegacyImportReader, default_catalog_path
+from music_renamer_gui.catalog_window import CatalogMainWindow
+from music_renamer_gui.controller import ApplicationController, NamingReadiness, BusyTask
+from music_renamer_gui.naming_session import Operation, Outcome, StoreResult, StoreFailure, NamingSessionError
+from music_renamer_gui.naming_store_runner import execute_store_request
+from music_renamer_gui.settings import ApplicationSettingsStore, ApplicationSettings, ExtractionRuleConfig
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch, tmp_path):
+    for key in ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        directory = tmp_path / key
+        directory.mkdir()
+        monkeypatch.setenv(key, str(directory))
+
+
+class Runner:
+    def __init__(self):
+        self.calls = []
+
+    def submit(self, request, cancel, callback):
+        self.calls.append((request, cancel, callback))
+
+    def deliver(self, observation=None, *, outcome=Outcome.READ_ONLY, code=None):
+        request, cancel, callback = self.calls[-1]
+        result = StoreResult(request, outcome, observation,
+            StoreFailure(code, request.operation.value, request.path) if code else None)
+        callback(result)
+        return result
+
+    def execute(self):
+        request, cancel, callback = self.calls[-1]
+        result = execute_store_request(request, cancel)
+        callback(result)
+        return result
+
+
+def setup(qtbot, tmp_path, library=None):
+    runner = Runner()
+    controller = ApplicationController(extraction_rules=ExtractionRuleConfig(True, False),
+                                       naming_readiness=NamingReadiness.PENDING)
+    window = CatalogMainWindow(controller)
+    qtbot.addWidget(window)
+    path = tmp_path / "catalog.json"
+    window.start_naming_startup(catalog_path=path, runner=runner)
+    if library is None:
+        runner.deliver(MissingNamingLibrary(path))
+    else:
+        runner.deliver(loaded(path, library))
+    return window, controller, runner
+
+
+def loaded(path, library=None, digest="a"):
+    library = library or NamingLibrary()
+    return LoadedNamingLibrary(library, LibraryToken(path, library.revision, digest * 64))
+
+
+def test_missing_setup_cancel_no_io_and_lean_controls(qtbot, tmp_path):
+    window, controller, runner = setup(qtbot, tmp_path)
+    assert default_catalog_path() == Path(__import__('os').environ['APPDATA']) / 'Music Renamer/naming-settings.json'
+    assert controller.naming_readiness is NamingReadiness.BLOCKED
+    assert window.naming_host.session.state.binding is None
+    assert window.naming_host.session.state.binding_draft is None
+    assert not controller.naming_ready
+    assert window.manager_button.text() == "管理命名設定…"
+    for control in (window.alias_button, window.title_cleanup_button, window.shared_library_button, window.adopt_button):
+        assert control.isHidden() and control.parent() is None
+    assert window.extraction_button.text() == "標題擷取…"
+    window._manager_requested()
+    dialog = window.manager_dialog
+    assert len(dialog.setup_buttons) == 3
+    dialog.reject()
+    assert window.manager_dialog is None
+    assert len(runner.calls) == 1 and runner.calls[0][0].operation is Operation.LOAD
+    assert not (tmp_path / 'catalog.json').exists()
+
+
+def test_initialize_save_crud_restart_and_extraction_unchanged(qtbot, tmp_path):
+    path = tmp_path / 'catalog.json'
+    extraction_path = tmp_path / 'settings.json'
+    store = ApplicationSettingsStore(extraction_path)
+    store.save(ApplicationSettings(extraction_rules=ExtractionRuleConfig(True, False)))
+    original = extraction_path.read_bytes()
+    window, controller, runner = setup(qtbot, tmp_path)
+    host = window.naming_host
+    host.initialize(NamingLibrary())
+    assert not controller.naming_ready
+    assert runner.execute().outcome is Outcome.COMMITTED
+    assert controller.naming_readiness is NamingReadiness.CATALOG_READY
+    first = NamingLibraryStore(path).load()
+    target = host.copy('builtin.music-renamer', '自訂', new_id='custom.one')
+    host.edit(target, '我的範本', '{title} - {artist}')
+    host.update_rules(artist_aliases=(ArtistAliasRule('A', '藝人'),),
+        title_cleanup_rules=(TitleCleanupRule(TitleCleanupRuleKind.REMOVE_PREFIX, '【公式】'),))
+    assert controller.artist_alias_rules == ()  # drafts are never effective
+    host.save()
+    runner.execute()
+    host.select_default(target)
+    runner.execute()
+    assert controller.template_text == '{title} - {artist}'
+    assert controller.artist_alias_rules == (ArtistAliasRule('A', '藝人'),)
+    assert controller.extraction_rules == ExtractionRuleConfig(True, False)
+    assert extraction_path.read_bytes() == original
+    raw = path.read_bytes()
+    controller.set_template_text('{album}')
+    assert path.read_bytes() == raw
+    restarted = ApplicationController(extraction_rules=store.load().extraction_rules)
+    next_runner = Runner()
+    next_host = CatalogHost(restarted, path=path, runner=next_runner)
+    next_host.start()
+    next_runner.execute()
+    assert restarted.template_text == '{title} - {artist}'
+    assert restarted.artist_alias_rules == controller.artist_alias_rules
+    assert restarted.title_cleanup_rules == controller.title_cleanup_rules
+    assert restarted.extraction_rules == controller.extraction_rules
+    assert first.library.revision < next_host.active.library.revision
+    host.delete(target, replacement_default_id='builtin.music-renamer')
+    host.save()
+    runner.execute()
+    assert host.active.library.default_template_id == 'builtin.music-renamer'
+    assert host.active.library.templates == ()
+
+
+@pytest.mark.parametrize('method', ['edit', 'delete'])
+def test_builtin_protected(qtbot, tmp_path, method):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    host = window.naming_host
+    before = host.session.state
+    with pytest.raises(ValueError):
+        host.edit('builtin.music-renamer', 'Changed', '{title}') if method == 'edit' else host.delete('builtin.music-renamer')
+    assert host.session.state is before
+
+
+@pytest.mark.parametrize('code,outcome', [('permission_denied', Outcome.NOT_COMMITTED),
+    ('stale_save', Outcome.NOT_COMMITTED), ('commit_outcome_unknown', Outcome.UNKNOWN)])
+def test_save_failure_no_activation_no_blind_retry(qtbot, tmp_path, code, outcome):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    host = window.naming_host
+    before = controller.catalog_configuration
+    host.update_rules(artist_aliases=(ArtistAliasRule('A', 'B'),), title_cleanup_rules=())
+    host.save()
+    runner.deliver(code=code, outcome=outcome)
+    assert controller.catalog_configuration is before
+    assert controller.artist_alias_rules == () and not controller.naming_ready
+    assert host.dirty
+    if code != 'permission_denied':
+        with pytest.raises(NamingSessionError):
+            host.save()
+        host.reload()
+        readback = loaded(tmp_path / 'catalog.json', replace(NamingLibrary(), revision=1), digest='b')
+        runner.deliver(readback)
+        assert controller.catalog_configuration is before and not controller.naming_ready
+        assert host.session.state.reconciliations
+        host.use_loaded_library()
+        assert controller.catalog_configuration == readback and controller.naming_ready
+        assert runner.calls[-1][0].operation is Operation.LOAD
+        assert any(result.outcome is outcome for result in host.session.state.outcomes)
+
+
+def test_snapshot_isolation_preview_invalidation_and_no_auto_operations(qtbot, tmp_path):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    host = window.naming_host
+    folder = tmp_path / '音樂'
+    folder.mkdir()
+    controller.select_folder(folder)
+    request = controller.begin_scan()
+    assert request.normalization.artist_alias_rules == ()
+    with pytest.raises(NamingSessionError, match='media_busy'):
+        host.update_rules(artist_aliases=(ArtistAliasRule('A', 'B'),), title_cleanup_rules=())
+    controller.set_busy_task(BusyTask.NONE)
+    revision = controller.input_revision
+    controller.active_plan = RenamePlan(())
+    host.update_rules(artist_aliases=(ArtistAliasRule('A', 'B'),), title_cleanup_rules=())
+    host.save()
+    candidate = runner.calls[-1][0].candidate
+    runner.deliver(loaded(tmp_path / 'catalog.json', replace(candidate, revision=1)), outcome=Outcome.COMMITTED)
+    assert request.normalization.artist_alias_rules == ()
+    assert controller.input_revision > revision and controller.active_plan is None
+    assert controller.selected_folder == folder and controller.latest_execution is None
+    assert controller.latest_undo is None and controller.busy_task is BusyTask.NONE
+
+
+def test_manager_forms_and_handler_guards(qtbot, tmp_path):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    folder = tmp_path / 'empty'; folder.mkdir()
+    controller.select_folder(folder)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    assert dialog.tabs.count() == 3
+    assert dialog.windowTitle() == '管理命名設定'
+    assert dialog.save_button.text() == '保存命名設定'
+    window._start_scan(); window._rename_requested(); window._undo_requested()
+    assert controller.busy_task is BusyTask.NONE
+    assert not window.scan_button.isEnabled()
+    dialog.begin_add()
+    dialog.name_edit.setText('中文範本')
+    dialog.template_edit.setText('{title}')
+    dialog.save()
+    assert runner.calls[-1][0].operation is Operation.SAVE
+    assert controller.template_text == '{artist} - {title}'
+    candidate = runner.calls[-1][0].candidate
+    runner.deliver(loaded(tmp_path/'catalog.json', replace(candidate, revision=1)), outcome=Outcome.COMMITTED)
+    assert any(entry.display_name == '中文範本' for entry in controller.catalog_configuration.library.templates)
+    assert not window.naming_host.dirty
+    dialog.reject()
+    assert window.scan_button.isEnabled()
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+@pytest.mark.parametrize('accept', [False, True])
+def test_explicit_import_is_one_source_and_never_changes_extraction(qtbot, tmp_path, monkeypatch, legacy, accept):
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    source = tmp_path / 'old.json'
+    if legacy:
+        ApplicationSettingsStore(source).save(ApplicationSettings(
+            artist_aliases=(ArtistAliasRule('A', 'B'),), extraction_rules=ExtractionRuleConfig(False, True)))
+        observation = LegacyImportReader(source).load()
+    else:
+        observation = NamingLibraryStore(source).initialize(NamingLibrary(
+            templates=(TemplateDefinition('custom.shared', 'Shared', '{title}'),),
+            artist_aliases=(ArtistAliasRule('A', 'B'),)))
+    original = source.read_bytes()
+    before = controller.extraction_rules
+    def select(*args):
+        return (args[3][-1], accept)
+    monkeypatch.setattr(QInputDialog, 'getItem', select)
+    import_runner = Runner()
+    dialog.begin_import(source, legacy=legacy, runner=import_runner)
+    import_runner.deliver(observation)
+    qtbot.waitUntil(lambda: not window.naming_host.importing)
+    if accept:
+        assert runner.calls[-1][0].operation is Operation.INITIALIZE
+        runner.execute()
+        assert controller.artist_alias_rules == (ArtistAliasRule('A', 'B'),)
+        assert window.naming_host.active.library.default_template_id == observation.library.available_templates[-1].id
+    else:
+        assert len(runner.calls) == 1 and not (tmp_path/'catalog.json').exists()
+    assert controller.extraction_rules == before and source.read_bytes() == original
+
+
+def test_invalid_import_and_picker_cancel_no_writes(qtbot, tmp_path, monkeypatch):
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *args: ('', ''))
+    dialog._import(True)
+    assert not window.naming_host.importing and len(runner.calls) == 1
+    bad = tmp_path/'bad.json'; bad.write_text('{bad', encoding='utf8')
+    with pytest.raises(ValueError):
+        LegacyImportReader(bad).load()
+    imported = Runner()
+    dialog.begin_import(bad, legacy=False, runner=imported)
+    imported.deliver(code='invalid_document')
+    qtbot.waitUntil(lambda: not window.naming_host.importing)
+    assert len(runner.calls) == 1 and not controller.naming_ready
+    assert bad.read_text(encoding='utf8') == '{bad'
+    assert not (tmp_path/'catalog.json').exists()
+
+
+def test_help_hover_and_keyboard_activation(qtbot, tmp_path):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    editor = window.format_editor
+    assert editor.help_label.isHidden()
+    assert editor.help_button.toolTip() == editor.help_label.text()
+    assert 'Optional' in editor.help_button.toolTip() and '.opus / .m4a' in editor.help_button.toolTip()
+    assert editor.help_button.accessibleName() == '檔名格式說明'
+    editor.help_button.setFocus()
+    from PySide6.QtCore import Qt
+    qtbot.keyClick(editor.help_button, Qt.Key.Key_Space)
+    assert controller.template_text == '{artist} - {title}'
+
+
+def test_real_background_startup_single_source_no_binding(qtbot, tmp_path, monkeypatch):
+    from music_renamer_gui.naming_binding import NamingBindingStore
+    from music_renamer_gui.settings import default_settings_path
+    def forbidden(*args, **kwargs):
+        pytest.fail('Catalog startup must not use a Binding')
+    monkeypatch.setattr(NamingBindingStore, 'load', forbidden)
+    monkeypatch.setattr(NamingBindingStore, 'save', forbidden)
+    original_extraction = ExtractionRuleConfig(True, True)
+    ApplicationSettingsStore().save(ApplicationSettings(
+        artist_aliases=(ArtistAliasRule('legacy', 'unused'),), extraction_rules=original_extraction))
+    old_bytes = default_settings_path().read_bytes()
+    path = default_catalog_path()
+    NamingLibraryStore(path).initialize(NamingLibrary(artist_aliases=(ArtistAliasRule('catalog', 'used'),)))
+    before = path.read_bytes()
+    controller = ApplicationController(extraction_rules=original_extraction, naming_readiness=NamingReadiness.PENDING)
+    window = CatalogMainWindow(controller)
+    qtbot.addWidget(window)
+    window.start_naming_startup()
+    qtbot.waitUntil(lambda: controller.naming_ready)
+    assert controller.artist_alias_rules == (ArtistAliasRule('catalog', 'used'),)
+    assert controller.extraction_rules == original_extraction
+    assert window.naming_host.session.state.binding is None
+    assert controller.active_plan is None and controller.selected_folder is None
+    assert path.read_bytes() == before and default_settings_path().read_bytes() == old_bytes
+    assert window.close()
+
+
+def test_save_close_cancel_keeps_true_committed_result(qtbot, tmp_path):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window.show()
+    window._manager_requested()
+    host = window.naming_host
+    host.update_rules(artist_aliases=(ArtistAliasRule('A', 'B'),), title_cleanup_rules=())
+    host.save()
+    assert not window.close()
+    assert runner.calls[-1][1].is_set()
+    candidate = runner.calls[-1][0].candidate
+    runner.deliver(loaded(tmp_path/'catalog.json', replace(candidate, revision=1)), outcome=Outcome.COMMITTED)
+    assert host.last_result.outcome is Outcome.COMMITTED
+    assert controller.artist_alias_rules == (ArtistAliasRule('A', 'B'),)
+    assert window.close()
+
+
+def test_import_cancel_during_read_never_initializes(qtbot, tmp_path, monkeypatch):
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    imported = Runner()
+    path = tmp_path/'source.json'
+    dialog.begin_import(path, legacy=False, runner=imported)
+    dialog.reject()
+    assert imported.calls[-1][1].is_set()
+    assert window.manager_dialog is dialog
+    # Even a late successful read may not revive a cancelled import intent.
+    monkeypatch.setattr(QInputDialog, 'getItem', lambda *args: pytest.fail('cancelled import prompted'))
+    imported.deliver(loaded(path))
+    qtbot.waitUntil(lambda: not window.naming_host.importing)
+    assert len(runner.calls) == 1 and not controller.naming_ready
+    dialog.reject()
+    assert window.manager_dialog is None
+
+
+def test_invalid_catalog_fails_closed_without_replacement(qtbot, tmp_path):
+    path = tmp_path/'bad-catalog.json'
+    path.write_text('{broken', encoding='utf8')
+    controller = ApplicationController(naming_readiness=NamingReadiness.PENDING)
+    window = CatalogMainWindow(controller)
+    qtbot.addWidget(window)
+    window.start_naming_startup(catalog_path=path)
+    qtbot.waitUntil(lambda: controller.naming_readiness is NamingReadiness.BLOCKED)
+    assert not controller.naming_ready and controller.catalog_configuration is None
+    assert path.read_text(encoding='utf8') == '{broken'
+    window._manager_requested()
+    dialog = window.manager_dialog
+    assert all(not button.isVisible() for button in dialog.setup_buttons)
+    assert 'invalid_document' in dialog.status_label.text()
+    dialog.reject()
+
+
+def test_selection_only_committed_then_persisted_and_working_text_is_temporary(qtbot, tmp_path, monkeypatch):
+    library = NamingLibrary(templates=(TemplateDefinition('custom.one', 'One', '{title}'),))
+    window, controller, runner = setup(qtbot, tmp_path, library)
+    host = window.naming_host
+    controller.set_template_text('{album}')
+    window.render_state()
+    index = window.template_selector.findData('custom.one')
+    monkeypatch.setattr(window, '_confirm_discard_working_text', lambda: False)
+    window._template_selection_requested(index)
+    assert len(runner.calls) == 1 and controller.template_text == '{album}'
+    monkeypatch.setattr(window, '_confirm_discard_working_text', lambda: True)
+    window._template_selection_requested(index)
+    assert controller.template_text == '{album}'
+    candidate = runner.calls[-1][0].candidate
+    runner.deliver(loaded(tmp_path/'catalog.json', replace(candidate, revision=1)), outcome=Outcome.COMMITTED)
+    assert controller.template_text == '{title}'
+    assert host.active.library.default_template_id == 'custom.one'
+
+
+def test_failed_selector_close_surfaces_retained_draft(qtbot, tmp_path):
+    library = NamingLibrary(templates=(TemplateDefinition('custom.one', 'One', '{title}'),))
+    window, controller, runner = setup(qtbot, tmp_path, library)
+    window.show()
+    window._template_selection_requested(window.template_selector.findData('custom.one'))
+    runner.deliver(code='permission_denied', outcome=Outcome.NOT_COMMITTED)
+    assert not window.close()
+    assert window.manager_dialog is not None and window.naming_host.dirty
+    window.manager_dialog._ask = lambda reason: True
+    window.manager_dialog.reject()
+    assert not window.naming_host.dirty
+    assert window.close()
+
+
+def test_missing_id_invalid_rules_and_parallel_import_rejected(qtbot, tmp_path):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    host = window.naming_host
+    before = host.session.state
+    with pytest.raises(ValueError):
+        host.select_default('custom.missing')
+    with pytest.raises(ValueError):
+        host.update_rules(artist_aliases=(ArtistAliasRule('', 'B'),), title_cleanup_rules=())
+    assert host.session.state is before and len(runner.calls) == 1
+    host.reload()
+    runner.deliver(MissingNamingLibrary(tmp_path/'catalog.json'))
+    window._manager_requested()
+    dialog = window.manager_dialog
+    imported = Runner()
+    dialog.begin_import(tmp_path/'source.json', legacy=False, runner=imported)
+    with pytest.raises(NamingSessionError):
+        dialog.begin_import(tmp_path/'other.json', legacy=False, runner=Runner())
+    dialog.reject()
+    imported.deliver(code='cancelled_read')
+    qtbot.waitUntil(lambda: not host.importing)
+    assert len(runner.calls) == 2 and not controller.naming_ready
+    dialog.reject()
+
+
+@pytest.fixture(autouse=True)
+def p2_noninteractive_close(request, monkeypatch):
+    if request.node.name.startswith('test_p2_'):
+        # A failing assertion must not leave a modal teardown prompt blocking
+        # the Red run. No test implicitly approves an import/initialization.
+        monkeypatch.setattr(CatalogManagerDialog, '_question', lambda *args: True)
+        monkeypatch.setattr(CatalogMainWindow, '_confirm_unresolved_exit', lambda *args: True)
+
+
+def test_p2_success_does_not_mask_next_pending_or_dirty(qtbot, tmp_path):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog, host = window.manager_dialog, window.naming_host
+    host.update_rules(artist_aliases=(ArtistAliasRule('A', 'B'),), title_cleanup_rules=())
+    host.save()
+    first = loaded(tmp_path/'catalog.json', replace(runner.calls[-1][0].candidate, revision=1))
+    runner.deliver(first, outcome=Outcome.COMMITTED)
+    assert dialog.status_label.text() == '已確認保存並套用命名設定。'
+    host.update_rules(artist_aliases=(ArtistAliasRule('A', 'C'),), title_cleanup_rules=())
+    assert '未保存' in dialog.status_label.text()
+    host.save()
+    assert host.session.state.pending is not None
+    assert '背景操作中' in dialog.status_label.text()
+    assert controller.catalog_configuration == first
+    second = loaded(tmp_path/'catalog.json', replace(runner.calls[-1][0].candidate, revision=2), digest='b')
+    runner.deliver(second, outcome=Outcome.COMMITTED)
+    assert dialog.status_label.text() == '已確認保存並套用命名設定。'
+    assert controller.catalog_configuration == second
+    dialog.begin_add()
+    dialog.name_edit.setText('尚未保存')
+    dialog.template_edit.setText('{title}')
+    assert dialog.form_dirty and '未保存' in dialog.status_label.text()
+    dialog._ask = lambda reason: True
+    dialog.reject()
+
+
+@pytest.mark.parametrize('code,outcome', [('commit_outcome_unknown', Outcome.UNKNOWN),
+                                        ('permission_denied', Outcome.NOT_COMMITTED)])
+def test_p2_initialize_diagnostics_not_masked_by_missing(qtbot, tmp_path, code, outcome):
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog, host = window.manager_dialog, window.naming_host
+    host.initialize(NamingLibrary())
+    assert '背景操作中' in dialog.status_label.text()
+    runner.deliver(code=code, outcome=outcome)
+    assert code in dialog.status_label.text()
+    assert '尚未建立命名設定' not in dialog.status_label.text()
+    assert not controller.naming_ready
+    dialog._ask = lambda reason: True
+    dialog.reject()
+    window._confirm_unresolved_exit = lambda: True
+
+
+@pytest.mark.parametrize('code,outcome', [('stale_save', Outcome.NOT_COMMITTED),
+                                        ('commit_outcome_unknown', Outcome.UNKNOWN)])
+def test_p2_reconciliation_stays_visible_after_readback(qtbot, tmp_path, code, outcome):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog, host = window.manager_dialog, window.naming_host
+    host.update_rules(artist_aliases=(ArtistAliasRule('A', 'B'),), title_cleanup_rules=())
+    host.save()
+    runner.deliver(code=code, outcome=outcome)
+    assert code in dialog.status_label.text()
+    host.reload()
+    assert '背景操作中' in dialog.status_label.text()
+    runner.deliver(loaded(tmp_path/'catalog.json', replace(NamingLibrary(), revision=1), digest='b'))
+    assert host.session.state.reconciliations and '核對' in dialog.status_label.text()
+    assert not controller.naming_ready
+    dialog._ask = lambda reason: True
+    dialog.reject()
+    window._confirm_unresolved_exit = lambda: True
+
+
+class ImportSubmissionRunner(Runner):
+    def __init__(self, mode):
+        super().__init__()
+        self.mode = mode
+
+    def submit(self, request, cancel, callback):
+        super().submit(request, cancel, callback)
+        if self.mode == 'rejected':
+            from music_renamer_gui.naming_session import SubmissionRejected
+            raise SubmissionRejected('submission_failed')
+        raise RuntimeError('Store dispatch acceptance is unknown')
+
+
+def import_through_picker(window, monkeypatch, tmp_path, mode):
+    import music_renamer_gui.catalog as catalog
+    runner = ImportSubmissionRunner(mode)
+    monkeypatch.setattr(catalog, 'ThreadPoolStoreRunner', lambda **kwargs: runner)
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *args: (str(tmp_path/'source.json'), ''))
+    window._manager_requested()
+    dialog = window.manager_dialog
+    dialog._import(False)
+    return dialog, runner
+
+
+def test_p2_import_definite_rejection_releases_ownership(qtbot, tmp_path, monkeypatch):
+    window, controller, runner = setup(qtbot, tmp_path)
+    dialog, imported = import_through_picker(window, monkeypatch, tmp_path, 'rejected')
+    qtbot.waitUntil(lambda: not window.naming_host.importing)
+    reader = window.naming_host.import_reader
+    assert reader.session.state.pending is None
+    assert reader.last_result.outcome is Outcome.READ_ONLY
+    assert reader.last_result.failure.code == 'submission_failed'
+    assert 'submission_failed' in dialog.status_label.text()
+    assert len(imported.calls) == 1 and len(runner.calls) == 1
+    assert not (tmp_path/'catalog.json').exists()
+    dialog.reject()
+    assert window.manager_dialog is None
+
+
+@pytest.mark.parametrize('late_success', [False, True])
+def test_p2_import_unknown_close_waits_for_terminal(qtbot, tmp_path, monkeypatch, late_success):
+    window, controller, runner = setup(qtbot, tmp_path)
+    dialog, imported = import_through_picker(window, monkeypatch, tmp_path, 'unknown')
+    host, reader = window.naming_host, window.naming_host.import_reader
+    assert host.importing and reader.session.state.pending is not None
+    assert imported.calls[-1][1].is_set()
+    dialog.reject()
+    assert window.manager_dialog is dialog and host.importing
+    monkeypatch.setattr(QInputDialog, 'getItem', lambda *args: pytest.fail('cancelled dispatch may not initialize'))
+    if late_success:
+        imported.deliver(loaded(tmp_path/'source.json'))
+    else:
+        imported.deliver(code='cancelled_read')
+    qtbot.waitUntil(lambda: not host.importing)
+    assert reader.session.state.pending is None
+    assert len(imported.calls) == 1 and len(runner.calls) == 1
+    assert not (tmp_path/'catalog.json').exists()
+    assert '已取消' in dialog.status_label.text()
+    dialog.reject()
+    assert window.manager_dialog is None
+
+
+@pytest.mark.parametrize('destroy_when', ['before_terminal', 'after_terminal'])
+def test_p2_import_late_result_after_destroyed_dialog(qtbot, tmp_path, monkeypatch, destroy_when):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
+    window, controller, runner = setup(qtbot, tmp_path)
+    dialog, imported = import_through_picker(window, monkeypatch, tmp_path, 'unknown')
+    host, reader = window.naming_host, window.naming_host.import_reader
+    monkeypatch.setattr(QInputDialog, 'getItem', lambda *args: pytest.fail('destroyed dialog prompted'))
+    if destroy_when == 'after_terminal':
+        imported.deliver(loaded(tmp_path/'source.json'))
+    dialog.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not isValid(dialog)
+    assert window.manager_dialog is None
+    if destroy_when == 'before_terminal':
+        imported.deliver(loaded(tmp_path/'source.json'))
+    qtbot.waitUntil(lambda: not host.importing)
+    assert reader.session.state.pending is None
+    assert len(imported.calls) == 1 and len(runner.calls) == 1
+    assert not (tmp_path/'catalog.json').exists()
+    assert window._manager_available()
+
+
+def test_p2_import_late_result_after_destroyed_window(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from shiboken6 import isValid
+    window, controller, runner = setup(qtbot, tmp_path)
+    dialog, imported = import_through_picker(window, monkeypatch, tmp_path, 'unknown')
+    host, reader = window.naming_host, window.naming_host.import_reader
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not isValid(window) and not isValid(dialog)
+    imported.deliver(loaded(tmp_path/'source.json'))
+    qtbot.waitUntil(lambda: not host.importing)
+    assert reader.session.state.pending is None and len(runner.calls) == 1

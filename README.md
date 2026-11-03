@@ -37,8 +37,8 @@ Music Renamer v0.5.0 是一套以 metadata 為基礎的音樂檔案重新命名�
 - 非遞迴探索資料夾第一層的 `.opus` 與 `.m4a` 檔案。
 - 使用檔名格式編輯器輸入 template；預設為 `{artist} - {title}`，可點擊欄位按鈕插入 placeholder，並即時顯示 Core validation 結果。完整 template 行為見 [`docs/templates.md`](docs/templates.md)。
 - 支援 Unicode 裝飾，例如 `【{artist}】 {title}`；副檔名由 Core 自動保留，不需也不應寫入 template。
-- 使用藝人別名編輯器建立、編輯、移除並持久化明確的 raw artist → canonical artist 規則。
-- 使用標題清理編輯器建立、編輯、移除、排序並持久化 exact prefix/suffix 規則。
+- 「管理命名設定…」統一編輯與保存自訂範本、藝人別名、標題清理；範本選擇保存為下次啟動的預設值，內建範本只能複製。
+- 工作格式可暫時編輯，不因鍵入就保存；格式範例與 Optional 說明可透過 ℹ 滑鼠提示或鍵盤啟動查看。
 - 在背景執行檔案探索與 rename planning，避免阻塞 GUI thread。
 - 以 preview table 顯示原始檔名、新檔名、effective artist、effective title、status 與結構化 Reason；Title tooltip 可呈現 Planner 提供的 raw → Cleanup → Extraction → final title，以及 ordered derived traces（欄位、值、rule ID、kind、來源值）。GUI 不重新擷取；「標題擷取…」可獨立啟用兩條既有 Core 規則。
 - 顯示「就緒」、「警告」、「錯誤」與「不變」狀態。
@@ -106,7 +106,7 @@ Python module 仍使用 `--folder`，但呼叫端必須正確編碼 Windows argv
 基本使用流程：
 
 1. 選擇包含音樂檔案的資料夾。
-2. 確認或修改檔名格式，並視需要設定藝人別名、標題清理與標題擷取規則（擷取預設停用）。
+2. 首次先在「管理命名設定…」建立或匯入 Catalog；之後選擇範本或臨時修改工作格式。藝人別名／標題清理由管理器保存，「標題擷取…」仍獨立設定（擷取預設停用）。
 3. 按下 **掃描 / 重新整理預覽**。
 4. 檢查每一列的狀態與原因；hover 藝人／標題欄查看 Alias、Cleanup 與 Extraction provenance。
 5. 按下 **重新命名**，閱讀確認資訊後決定是否執行。
@@ -152,13 +152,28 @@ Artist Alias 與 Title Cleanup 都是使用者明確建立的規則，只影響 
 
 ## 應用程式設定
 
-Windows GUI 設定儲存於：
+Lean Edition 的唯一有效命名來源為 Renamer-owned Catalog：
+
+```text
+%APPDATA%\Music Renamer\naming-settings.json
+```
+
+Catalog 重用 `NamingLibrary` schema v1、原子發佈與 revision/hash CAS。首次缺少檔案時，
+請開啟「管理命名設定…」明確建立預設設定，或選擇匯入一種舊來源。未完成前不能掃描或改名。
+範本、Alias、Cleanup 全部來自同一份已確認保存／載入的 Catalog；草稿及臨時工作格式不會自動保存。
+保存失敗不套用草稿；stale／UNKNOWN 必須重新讀取並明確採用結果，不能盲目重送。
+舊本機設定／Shared Library／Binding 均不自動遷移、合併、刪除或覆寫。
+Shared 匯入只接受正式 Library 文件，且須明確選擇新 Catalog 的預設範本，不猜測舊 Binding 的選取。
+詳見 [Catalog 契約與回退說明](docs/naming-catalog.md)。
+
+標題擷取仍獨立保存在原應用程式設定：
 
 ```text
 %APPDATA%\Music Renamer\settings.json
 ```
 
-目前 schema v3 保存 Artist Alias、依宣告順序排列的 Title Cleanup 規則，以及兩個固定 extraction 開關：
+原 schema v3 與保存流程不變：舊 Alias／Cleanup 欄位保留，但不再作為有效命名來源；
+「標題擷取…」仍只保存兩個既有 extraction 開關：
 
 ```json
 "extraction_rules": {
@@ -167,7 +182,7 @@ Windows GUI 設定儲存於：
 }
 ```
 
-新安裝及舊 schema v1/v2 載入時，兩條規則皆預設停用；載入不會重寫檔案，只有使用者儲存時才寫成 v3。v3 必須包含兩個已知 bool 開關，未知欄位、錯誤型別及未支援的未來版本會整份拒絕，不會靜默丟棄資料或覆寫檔案。啟動載入失敗時，GUI 顯示警告並使用空規則。
+新安裝及舊 schema v1/v2 載入時，兩條規則皆預設停用；載入不會重寫檔案，只有使用者儲存時才寫成 v3。v3 必須包含兩個已知 bool 開關，未知欄位、錯誤型別及未支援的未來版本會整份拒絕，不會靜默丟棄資料或覆寫檔案。啟動載入失敗時，GUI 顯示警告並停用擷取設定編輯；Catalog 不受舊 Alias／Cleanup 的有效值控制。
 
 「標題擷取…」僅提供 `Artist「Title」` 與 `Title ⧸ Artist` 的獨立 checkbox；只在格式完全符合時套用。儲存完整設定成功後才更新 active config；設定有變時 revision 增加並清除預覽，需重新 Scan 才能 Rename，但 same-session Undo slot 保留。取消／儲存失敗不改 active config、revision 或預覽；儲存相同設定不增加 revision。
 

@@ -10,12 +10,11 @@ from pathlib import Path
 from PySide6.QtWidgets import QApplication
 
 from .controller import ApplicationController, NamingReadiness
-from .main_window import MainWindow
+from .catalog_window import CatalogMainWindow as MainWindow
 from .settings import (
     ApplicationSettings,
     ApplicationSettingsError,
     ApplicationSettingsStore,
-    ArtistAliasSettingsStore,
     StartupApplicationSettings,
     load_startup_settings,
 )
@@ -44,18 +43,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     options = parser.parse_args(arguments[1:])
     application = QApplication(arguments[:1])
     application.setApplicationName("Music Renamer 音樂檔名整理工具")
-    alias_settings: ArtistAliasSettingsStore | None
-    title_cleanup_settings: ApplicationSettingsStore | None
+    extraction_settings: ApplicationSettingsStore | None
     try:
         settings_store = ApplicationSettingsStore()
         startup = load_startup_settings(settings_store)
-        alias_settings = ArtistAliasSettingsStore(
-            application_store=settings_store
-        )
-        title_cleanup_settings = settings_store
+        extraction_settings = settings_store
     except ApplicationSettingsError as exc:
-        alias_settings = None
-        title_cleanup_settings = None
+        extraction_settings = None
         startup = StartupApplicationSettings(ApplicationSettings(), exc)
     warning_details = (
         None
@@ -63,7 +57,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         else f"{startup.warning.code}: {startup.warning}"
     )
     controller = ApplicationController(
-        application_settings=startup.settings,
+        # Alias/Cleanup are supplied exclusively by the Catalog after LOAD.
+        extraction_rules=startup.settings.extraction_rules,
         settings_warning_details=warning_details,
         naming_readiness=NamingReadiness.PENDING,
     )
@@ -73,9 +68,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         controller.select_folder(options.folder)
     window = MainWindow(
         controller,
-        alias_settings=alias_settings,
-        title_cleanup_settings=title_cleanup_settings,
-        extraction_settings=title_cleanup_settings,
+        extraction_settings=extraction_settings,
     )
     window.start_naming_startup()
     window.show()
