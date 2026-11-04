@@ -196,7 +196,7 @@ def test_manager_forms_and_handler_guards(qtbot, tmp_path):
     dialog = window.manager_dialog
     assert dialog.tabs.count() == 3
     assert dialog.windowTitle() == '管理命名設定'
-    assert dialog.save_button.text() == '保存命名設定'
+    assert dialog.save_button.text() == '保存變更'
     window._start_scan(); window._rename_requested(); window._undo_requested()
     assert controller.busy_task is BusyTask.NONE
     assert not window.scan_button.isEnabled()
@@ -212,6 +212,93 @@ def test_manager_forms_and_handler_guards(qtbot, tmp_path):
     assert not window.naming_host.dirty
     dialog.reject()
     assert window.scan_button.isEnabled()
+
+
+@pytest.mark.parametrize("invalid_tab", [None, 0, 1, 2])
+def test_slice1_single_save_validates_all_tabs(qtbot, tmp_path, monkeypatch, invalid_tab):
+    monkeypatch.setattr(CatalogManagerDialog, "_question", lambda *args: True)
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog = window.manager_dialog
+    assert dialog.apply_button.isHidden() and dialog.reload_button.isHidden()
+    assert dialog.reset_button.isHidden() and dialog.delivery_button.isHidden()
+    dialog.details_button.click()
+    assert not dialog.reload_button.isHidden()
+    dialog.details_button.click()
+    assert dialog.reload_button.isHidden()
+
+    dialog.begin_add()
+    dialog.name_edit.setText("新範本")
+    dialog.template_edit.setText("{invalid}" if invalid_tab == 0 else "{title}")
+    dialog.tabs.setCurrentIndex(1)
+    dialog.alias_editor.add_rule()
+    dialog.alias_editor.table.item(0, 0).setText("舊藝人")
+    dialog.alias_editor.table.item(0, 1).setText("" if invalid_tab == 1 else "新藝人")
+    dialog.tabs.setCurrentIndex(2)
+    dialog.cleanup_editor.add_rule()
+    dialog.cleanup_editor.table.item(0, 1).setText("" if invalid_tab == 2 else "開頭")
+    dialog.tabs.setCurrentIndex(0)
+    assert dialog.name_edit.text() == "新範本"
+    assert len(runner.calls) == 1
+    before = controller.catalog_configuration
+    dialog.save_button.click()
+    if invalid_tab is not None:
+        assert len(runner.calls) == 1 and not window.naming_host.dirty
+        assert dialog.form_dirty and controller.catalog_configuration is before
+        assert dialog.name_edit.text() == "新範本"
+        assert dialog.alias_editor.table.item(0, 0).text() == "舊藝人"
+        dialog.reject()
+        return
+
+    assert len(runner.calls) == 2
+    request = runner.calls[-1][0]
+    assert request.operation is Operation.SAVE
+    assert request.candidate.templates[0].display_name == "新範本"
+    assert request.candidate.artist_aliases == (ArtistAliasRule("舊藝人", "新藝人"),)
+    assert request.candidate.title_cleanup_rules == (
+        TitleCleanupRule(TitleCleanupRuleKind.REMOVE_PREFIX, "開頭"),)
+    dialog.tabs.setCurrentIndex(1)
+    dialog.save()
+    assert len(runner.calls) == 2 and controller.catalog_configuration is before
+    runner.deliver(code="permission_denied", outcome=Outcome.NOT_COMMITTED)
+    assert dialog.status_label.text() == "保存失敗，修改仍保留。"
+    assert window.naming_host.dirty and dialog.name_edit.text() == "新範本"
+    assert dialog.alias_editor.rules == request.candidate.artist_aliases
+    assert dialog.cleanup_editor.rules == request.candidate.title_cleanup_rules
+    dialog.save_button.click()
+    assert len(runner.calls) == 3 and controller.catalog_configuration is before
+    committed = loaded(request.path, replace(request.candidate, revision=1))
+    runner.deliver(committed, outcome=Outcome.COMMITTED)
+    assert controller.catalog_configuration is committed
+    assert dialog.status_label.text() == "已保存並套用。"
+    dialog.reject()
+
+
+def test_slice1_delivery_recovery_does_not_dispatch_save(qtbot, tmp_path, monkeypatch):
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog, host = window.manager_dialog, window.naming_host
+    dialog.begin_add()
+    dialog.name_edit.setText("新範本")
+    dialog.template_edit.setText("{title}")
+    original = host.session.accept_result
+    with monkeypatch.context() as patch:
+        def fail(result):
+            raise RuntimeError("delivery failure")
+        patch.setattr(host.session, "accept_result", fail)
+        dialog.save_button.click()
+        request = runner.calls[-1][0]
+        result = runner.deliver(loaded(request.path, replace(request.candidate, revision=1)),
+                                outcome=Outcome.COMMITTED)
+    assert host.session.accept_result == original
+    assert host.undelivered_result is result and host.session.state.pending is request
+    assert not dialog.delivery_button.isHidden() and dialog.reload_button.isHidden()
+    assert dialog.status_label.text().startswith("無法確認結果")
+    dialog.delivery_button.click()
+    assert len(runner.calls) == 2 and host.undelivered_result is None
+    assert controller.catalog_configuration is result.observation
+    assert dialog.delivery_button.isHidden() and dialog.status_label.text() == "已保存並套用。"
+    dialog.reject()
 
 
 @pytest.mark.parametrize('legacy', [False, True])
@@ -352,7 +439,7 @@ def test_invalid_catalog_fails_closed_without_replacement(qtbot, tmp_path):
     window._manager_requested()
     dialog = window.manager_dialog
     assert all(not button.isVisible() for button in dialog.setup_buttons)
-    assert 'invalid_document' in dialog.status_label.text()
+    assert 'invalid_document' in dialog.status_label.toolTip()
     dialog.reject()
 
 
@@ -473,16 +560,16 @@ def test_p2_success_does_not_mask_next_pending_or_dirty(qtbot, tmp_path):
     host.save()
     first = loaded(tmp_path/'catalog.json', replace(runner.calls[-1][0].candidate, revision=1))
     runner.deliver(first, outcome=Outcome.COMMITTED)
-    assert dialog.status_label.text() == '已確認保存並套用命名設定。'
+    assert dialog.status_label.text() == '已保存並套用。'
     host.update_rules(artist_aliases=(ArtistAliasRule('A', 'C'),), title_cleanup_rules=())
     assert '未保存' in dialog.status_label.text()
     host.save()
     assert host.session.state.pending is not None
-    assert '背景操作中' in dialog.status_label.text()
+    assert dialog.status_label.text() == '正在保存。'
     assert controller.catalog_configuration == first
     second = loaded(tmp_path/'catalog.json', replace(runner.calls[-1][0].candidate, revision=2), digest='b')
     runner.deliver(second, outcome=Outcome.COMMITTED)
-    assert dialog.status_label.text() == '已確認保存並套用命名設定。'
+    assert dialog.status_label.text() == '已保存並套用。'
     assert controller.catalog_configuration == second
     dialog.begin_add()
     dialog.name_edit.setText('尚未保存')
@@ -499,9 +586,9 @@ def test_p2_initialize_diagnostics_not_masked_by_missing(qtbot, tmp_path, code, 
     window._manager_requested()
     dialog, host = window.manager_dialog, window.naming_host
     host.initialize(NamingLibrary())
-    assert '背景操作中' in dialog.status_label.text()
+    assert dialog.status_label.text() == '正在處理命名設定。'
     runner.deliver(code=code, outcome=outcome)
-    assert code in dialog.status_label.text()
+    assert code in dialog.status_label.toolTip()
     assert '尚未建立命名設定' not in dialog.status_label.text()
     assert not controller.naming_ready
     dialog._ask = lambda reason: True
@@ -518,15 +605,62 @@ def test_p2_reconciliation_stays_visible_after_readback(qtbot, tmp_path, code, o
     host.update_rules(artist_aliases=(ArtistAliasRule('A', 'B'),), title_cleanup_rules=())
     host.save()
     runner.deliver(code=code, outcome=outcome)
-    assert code in dialog.status_label.text()
-    host.reload()
-    assert '背景操作中' in dialog.status_label.text()
+    assert code in dialog.status_label.toolTip()
+    assert not dialog.reload_button.isHidden() and dialog.reset_button.isHidden()
+    dialog._ask = lambda reason: True
+    dialog.reload_button.click()
+    assert dialog.status_label.text() == '正在處理命名設定。'
     runner.deliver(loaded(tmp_path/'catalog.json', replace(NamingLibrary(), revision=1), digest='b'))
     assert host.session.state.reconciliations and '核對' in dialog.status_label.text()
     assert not controller.naming_ready
+    assert not dialog.reset_button.isHidden()
+    calls = len(runner.calls)
+    dialog.reset_button.click()
+    assert len(runner.calls) == calls and controller.naming_ready
+    assert not host.session.state.reconciliations
     dialog._ask = lambda reason: True
     dialog.reject()
     window._confirm_unresolved_exit = lambda: True
+
+
+def test_slice1_unknown_initialize_missing_readback_status(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(CatalogManagerDialog, "_question", lambda *args: True)
+    monkeypatch.setattr(MainWindow, "_confirm_unresolved_exit", lambda *args: True)
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog, host = window.manager_dialog, window.naming_host
+    host.initialize(NamingLibrary())
+    unknown = runner.deliver(outcome=Outcome.UNKNOWN, code="commit_outcome_unknown")
+    assert "請先讀取" in dialog.status_label.text()
+    assert dialog.reset_button.isHidden()
+
+    dialog.reload_button.click()
+    runner.deliver(code="permission_denied")
+    assert "無法確認目前已保存的設定" in dialog.status_label.text()
+    assert dialog.reset_button.isHidden()
+    assert "permission_denied" in dialog.status_label.toolTip()
+
+    dialog.reload_button.click()
+    missing = MissingNamingLibrary(unknown.request.path)
+    runner.deliver(missing)
+    assert "已完成檢查，目前沒有可採用" in dialog.status_label.text()
+    assert "無法直接重新建立" in dialog.status_label.text()
+    assert "請先讀取" not in dialog.status_label.text()
+    assert dialog.reset_button.isHidden() and not dialog.reset_button.isEnabled()
+    assert not dialog.reload_button.isHidden() and dialog.reload_button.isEnabled()
+    assert not dialog.save_button.isEnabled()
+    assert all(not button.isEnabled() for button in dialog.setup_buttons)
+    dialog.setup_buttons[0].click()
+    assert [request.operation for request, _, _ in runner.calls] == [
+        Operation.LOAD, Operation.INITIALIZE, Operation.LOAD, Operation.LOAD]
+    requirement, = host.session.state.reconciliations
+    assert requirement.result is unknown and requirement.observed == missing
+    assert not controller.naming_ready and controller.catalog_configuration is None
+    dialog.details_button.click()
+    assert "INITIALIZE: UNKNOWN (commit_outcome_unknown)" in dialog.diagnostics_label.text()
+    assert "MissingNamingLibrary" in dialog.diagnostics_label.text()
+    dialog.reject()
+    assert not dialog.isVisible()
 
 
 class ImportSubmissionRunner(Runner):

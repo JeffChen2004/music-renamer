@@ -8,8 +8,8 @@ from weakref import ref
 
 from shiboken6 import isValid
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QToolButton
 
 from music_renamer_core.naming_library import (
     NamingLibrary, LegacyNamingSource, convert_legacy_naming_settings,
@@ -156,7 +156,24 @@ class CatalogManagerDialog(TemplateManagerDialog):
         owner_ref, dialog_ref = ref(parent) if parent is not None else None, ref(self)
         self.destroyed.connect(lambda: _import_dialog_destroyed(owner_ref, dialog_ref))
         self.setWindowTitle("管理命名設定")
-        self.save_button.setText("保存命名設定")
+        self.save_button.setText("保存變更")
+        self.apply_button.hide()
+        self.draft_label.hide()
+        self.details_button = QToolButton(self)
+        self.details_button.setText("詳細資訊與重新讀取")
+        self.details_button.setCheckable(True)
+        self.details_button.toggled.connect(self._update_actions)
+        recovery = QHBoxLayout()
+        recovery.addWidget(self.details_button)
+        for button in (self.reload_button, self.reset_button, self.delivery_button):
+            self.layout().removeWidget(button)
+            recovery.addWidget(button)
+        recovery.addStretch()
+        self.layout().insertLayout(self.layout().count() - 1, recovery)
+        self.diagnostics_label = QLabel()
+        self.diagnostics_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.diagnostics_label.setWordWrap(True)
+        self.layout().insertWidget(self.layout().count() - 1, self.diagnostics_label)
         self.layout().itemAt(0).widget().setText(
             "管理檔名範本、藝人別名與標題清理；確認保存成功後才套用。標題擷取另行設定。")
         self.setup_hint = QLabel("首次使用請建立預設設定，或明確匯入一種舊來源。原始檔不會被改寫。")
@@ -184,38 +201,100 @@ class CatalogManagerDialog(TemplateManagerDialog):
             button.setEnabled(missing and self.host.terminal_owner_available and not self.host.importing
                               and not self.close_in_progress and not self.host.dirty)
 
-    def _render_status(self):
-        # Form edits call this directly as well as through refresh().
-        super()._render_status()
-        missing = isinstance(self.host.session.state.library, MissingNamingLibrary)
-        state, result = self.host.session.state, self.host.last_result
-        # The base renderer already presented authoritative Session diagnostics.
-        # Never replace them with setup guidance or a previous success.
-        if (self.host.delivery_failure or state.pending is not None
-                or self._validation_feedback is not None or state.reconciliations
-                or result is not None and result.failure is not None):
+    def _update_actions(self):
+        super()._update_actions()
+        if not hasattr(self, "details_button"):
             return
-        if self.host.importing:
-            self.status_label.setText("已請求取消匯入，等待背景操作的最終結果。" if self._import_cancelled else
-                                      "正在唯讀驗證匯入來源；尚未建立命名設定。")
+        state = self.host.session.state
+        details = self.details_button.isChecked()
+        reconcile = bool(state.reconciliations)
+        available = (self.host.terminal_owner_available and not self.close_in_progress
+                     and not self.host.importing and self.host.controller.busy_task is BusyTask.NONE)
+        self.draft_label.setVisible(details)
+        diagnostics = self.status_label.toolTip()
+        self.diagnostics_label.setText(diagnostics)
+        self.diagnostics_label.setVisible(details and bool(diagnostics))
+        self.reload_button.setText("讀取目前已保存的設定" if reconcile else "重新讀取")
+        self.reload_button.setEnabled(self.reload_button.isEnabled() and available)
+        self.reload_button.setVisible((details or reconcile) and self.host.undelivered_result is None)
+        self.reset_button.setVisible((details or reconcile) and available and self.reset_button.isEnabled()
+                                     and self.host.undelivered_result is None)
+        self.delivery_button.setText("接收已完成的結果")
+        self.delivery_button.setVisible(self.delivery_button.isEnabled())
+
+    def _render_status(self):
+        super()._render_status()
+        state, result = self.host.session.state, self.host.last_result
+        if self.host.delivery_failure:
+            message = "無法確認結果，請接收已完成的結果。"
+        elif state.pending is not None:
+            if state.cancellation_requested:
+                message = "已請求取消，正在等待操作結果。"
+            elif state.pending.operation is Operation.SAVE:
+                message = "正在保存。"
+            else:
+                message = "正在處理命名設定。"
+        elif self._validation_feedback is not None:
+            return
+        elif state.reconciliations:
+            readback_current = all(item.observed == state.library
+                                   for item in state.reconciliations)
+            if result is not None and result.request.reconciliation and result.failure is not None:
+                message = "無法確認目前已保存的設定。可重新檢查或關閉。"
+            elif readback_current and isinstance(state.library, MissingNamingLibrary):
+                message = ("已完成檢查，目前沒有可採用的命名設定。"
+                           "先前建立設定的結果仍未核對完成，無法直接重新建立。可重新檢查或關閉。")
+            elif readback_current and isinstance(state.library, LoadedNamingLibrary):
+                message = "設定需要核對。已讀取目前設定，請決定是否採用。"
+            else:
+                message = "設定需要核對。請先讀取目前已保存的設定，再決定是否採用。"
+        elif result is not None and result.failure is not None:
+            if result.request.operation is Operation.SAVE and result.outcome is Outcome.NOT_COMMITTED:
+                message = "保存失敗，修改仍保留。"
+            else:
+                message = "無法完成命名設定操作，請檢查詳細資訊。"
+        elif self.host.importing:
+            message = ("已請求取消匯入，等待背景操作的最終結果。" if self._import_cancelled else
+                       "正在唯讀驗證匯入來源；尚未建立命名設定。")
         elif self._import_error:
-            self.status_label.setText(self._import_error)
+            message = self._import_error
         elif self.host.dirty or self.form_dirty:
-            self.status_label.setText("有未保存的命名設定草稿或表單；尚未套用。")
-        elif missing:
-            self.status_label.setText("尚未建立命名設定；取消會保留此狀態，不自動建立或回退。")
+            message = "有未保存的修改。"
+        elif isinstance(state.library, MissingNamingLibrary):
+            message = "尚未建立命名設定；取消會保留此狀態，不自動建立或回退。"
+        elif self._selection_missing:
+            return
         elif (result and result.outcome is Outcome.COMMITTED and self.host.last_result_current
               and isinstance(state.library, LoadedNamingLibrary)
               and result.observation == state.library == self.host.active
               and self.host.controller.catalog_configuration == state.library
               and self.host.controller.naming_ready):
-            self.status_label.setText("已確認保存並套用命名設定。" if
-                self.host.controller.template_text == state.library.library.resolve_template().template else
-                "已確認保存命名設定；當次工作格式另有臨時修改。")
+            message = ("已保存並套用。" if
+                       self.host.controller.template_text == state.library.library.resolve_template().template else
+                       "已保存命名設定；當次工作格式另有臨時修改。")
+        elif isinstance(state.library, LoadedNamingLibrary):
+            message = "已載入設定。"
+        else:
+            return
+        details = self.status_label.toolTip()
+        if self.host.delivery_failure or state.pending is not None or (
+                result is not None and result.failure is not None):
+            details = "\n".join(filter(None, (self.status_label.text(), details)))
+        if state.reconciliations:
+            reconciliation_details = [
+                f"{item.result.request.operation.name}: {item.result.outcome.name}"
+                + (f" ({item.result.failure.code})" if item.result.failure else "")
+                + (f" · {type(item.observed).__name__}" if item.observed is not None else "")
+                for item in state.reconciliations
+            ]
+            details = "\n".join(filter(None, (details, *reconciliation_details)))
+        self.status_label.setText(message)
+        self.status_label.setToolTip(details)
 
     def _form_edited(self, *args):
         super()._form_edited(*args)
         self._render_status()
+        self._update_actions()
 
     def _editable(self):
         return super()._editable() and not self.host.importing

@@ -41,7 +41,7 @@ class SharedRulesEditor(QWidget):
             self.down_button.clicked.connect(self.move_selected_down)
         buttons.addStretch()
         layout.addLayout(buttons)
-        layout.addWidget(QLabel("直接編輯表格；由「套用所有表單至草稿」或「保存 Library」統一驗證。"))
+        layout.addWidget(QLabel("直接編輯表格；保存時會一併驗證各頁的修改。"))
         self.table.itemChanged.connect(self._edited)
         self.table.itemSelectionChanged.connect(self._update_actions)
         self._update_actions()

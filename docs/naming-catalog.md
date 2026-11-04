@@ -11,6 +11,8 @@
   不另寫 Binding，也不猜測缺失 ID。Template／Alias／Cleanup 來自同一 observation。
 - `NamingSession` 以明確 `library_path` 擁有 Library。
   Manager 的三個表單、combined validation、dirty state、Core CRUD、built-in 保護沿用原實作。
+- 「保存變更」一次驗證並保存三頁修改。切換頁籤會保留輸入；重新讀取在詳細資訊區，
+  核對、採用和接收結果的操作依目前狀態顯示。
 - Store LOAD／INITIALIZE／SAVE 使用既有單工 Qt runner，在背景執行。首次 Missing
   不自動建立；使用者明確選擇建立預設值才 no-replace initialize。
 - 草稿不套用。只有 accepted current COMMITTED，或沒有 dirty／unresolved 的正式 LOAD
@@ -20,6 +22,8 @@
 - 原 revision/hash CAS、atomic publication、取消與 truthful terminal outcomes 不變。
   stale／UNKNOWN 保留 draft 與 reconciliation 並關閉命名 gate；重新讀取後須明確採用結果。
   readback 不證明原 write COMMITTED，不自動 retry。取消不能覆蓋真實 COMMITTED。
+  首次建立結果未知且讀回確認檔案不存在時，沒有可採用的設定。仍可重新檢查或關閉，
+  不能直接重新建立。
 - 開啟管理器或 Catalog operation 期間，正式 GUI media handlers 不啟動新工作；
   Host 也拒絕 media busy 時修改／保存。既有 all-owner close protocol 保留，
   pending 僅請求取消並等待，dirty／UNKNOWN 仍需明確處理。
