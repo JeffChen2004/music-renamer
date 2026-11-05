@@ -28,6 +28,29 @@
   Host 也拒絕 media busy 時修改／保存。既有 all-owner close protocol 保留，
   pending 僅請求取消並等待，dirty／UNKNOWN 仍需明確處理。
 
+## 設定編輯的復原與重做
+
+「管理命名設定」的「復原／重做」共用三頁的編輯順序，僅保留本次對話框內最近
+50 個快照。涵蓋原始文字、範本 CRUD 與穩定 ID、Alias／Cleanup 列內容及順序。
+同一欄位連續輸入合併為一步；離焦、切頁、切換欄位或保存會結束合併。
+切頁與單純選取範本不增加一步。復原後的新編輯會清除重做分支。
+現有新增表單與範本切換的捨棄確認流程不變。
+
+Ctrl+Z／Ctrl+Y 在對話框內操作設定歷史；文字欄位或表格文字編輯器有焦點時，
+快捷鍵交給原生文字編輯器，即使原生復原已用完也不轉成跨頁復原。
+按鈕的提示明確區分設定編輯與主視窗媒體 Rename／Undo。
+
+快照只有可編輯資料，不含 Store revision、CAS token、path、owner、pending 或
+結果記錄。還原經現有 Host／Session API 更新記憶體 draft，保留當前基準並推進
+generation；不派送 Store 操作、不更新 Controller。暫時無效的表單文字也可還原。
+Dirty 與關閉提示仍取決於實際表單及 draft，不取決於歷史索引。
+
+pending、未交付結果、核對、匯入、關閉確認與媒體忙碌時停用歷史還原。
+保存失敗、stale／UNKNOWN 及讀回保留歷史。明確採用並成功套用，或當前 COMMITTED
+已由 Session 接受且 Controller 確認套用後，才重設基準。
+若重新讀取改變了 observation，舊歷史保留但禁止跨基準還原，須明確採用後重新開始。
+歷史不持久化，也不能解除 UNKNOWN 或撤銷已保存設定。
+
 ## 明確匯入與回退
 
 只有新 Catalog 已確認 Missing 且沒有草稿時提供匯入；不覆蓋 existing／invalid Catalog。

@@ -3,7 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QInputDialog, QFileDialog
+from PySide6.QtWidgets import QApplication, QInputDialog, QFileDialog, QLineEdit
 
 from music_renamer_core import ArtistAliasRule, TitleCleanupRule, TitleCleanupRuleKind, RenamePlan
 from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
@@ -760,3 +760,364 @@ def test_p2_import_late_result_after_destroyed_window(qtbot, tmp_path, monkeypat
     imported.deliver(loaded(tmp_path/'source.json'))
     qtbot.waitUntil(lambda: not host.importing)
     assert reader.session.state.pending is None and len(runner.calls) == 1
+
+
+@pytest.fixture
+def history_manager(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(CatalogManagerDialog, "_question", lambda *args: True)
+    monkeypatch.setattr(MainWindow, "_confirm_unresolved_exit", lambda *args: True)
+    window, controller, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    yield window.manager_dialog, controller, runner
+    if window.manager_dialog is not None:
+        window.manager_dialog.reject()
+
+
+def test_slice2_cross_tab_history_invalid_text_and_no_io(history_manager):
+    from dataclasses import fields
+    from music_renamer_gui.template_manager import ManagerEditSnapshot
+    dialog, controller, runner = history_manager
+    initial = dialog.capture_edit_snapshot()
+    config, revision = controller.catalog_configuration, controller.input_revision
+    dialog.begin_add()
+    dialog.name_edit.setText("甲")
+    dialog.name_edit.setText("甲乙")
+    dialog.name_edit.setText("甲乙丙")
+    assert len(dialog._history) == 3  # Baseline, begin-add, one name input.
+    dialog.template_edit.setText("{bad")
+    dialog.tabs.setCurrentIndex(1)
+    before = len(dialog._history)
+    dialog.alias_editor.add_rule()
+    assert len(dialog._history) == before + 1
+    assert dialog.alias_editor.rules == (ArtistAliasRule("", ""),)
+    dialog.tabs.setCurrentIndex(2)
+    dialog.cleanup_editor.add_rule()
+    final = dialog.capture_edit_snapshot()
+    dialog.undo_edit()
+    assert dialog.cleanup_editor.rules == () and dialog.alias_editor.rules == final.aliases
+    dialog.undo_edit()
+    assert dialog.alias_editor.rules == () and dialog.template_edit.text() == "{bad"
+    dialog.undo_edit()
+    assert dialog.template_edit.text() == "" and dialog.name_edit.text() == "甲乙丙"
+    dialog.undo_edit()
+    assert dialog.name_edit.text() == "" and dialog._adding
+    dialog.undo_edit()
+    assert dialog.capture_edit_snapshot() == initial
+    assert not dialog.form_dirty and not dialog.host.dirty
+    for _ in range(5):
+        dialog.redo_edit()
+    assert dialog.capture_edit_snapshot() == final
+    assert len(runner.calls) == 1 and controller.catalog_configuration is config
+    assert controller.input_revision == revision
+    assert {field.name for field in fields(ManagerEditSnapshot)} == {
+        "library", "selected_id", "adding", "selection_missing", "replacement_id",
+        "name", "template", "aliases", "cleanup"}
+
+
+def test_slice2_history_limit_dedup_and_branch(history_manager):
+    dialog, _, runner = history_manager
+    dialog.begin_add()
+    dialog.name_edit.setText("New")
+    for i in range(65):
+        dialog._history_merge_key = None
+        dialog.template_edit.setText(str(i))
+    assert len(dialog._history) == 50 and dialog._history_index == 49
+    dialog._record_edit_snapshot()
+    assert len(dialog._history) == 50
+    dialog.undo_edit()
+    assert dialog.redo_button.isEnabled()
+    dialog.name_edit.setText("Branch")
+    assert not dialog.redo_button.isEnabled()
+    assert len(runner.calls) == 1
+
+
+def test_slice2_template_copy_delete_stable_ids(history_manager):
+    dialog, _, runner = history_manager
+    original = dialog.capture_edit_snapshot()
+    dialog.copy_selected()
+    copied = dialog._selected_id
+    assert copied.startswith("custom.")
+    dialog.delete_selected()
+    assert copied not in [item.id for item in dialog.host.library.templates]
+    dialog.undo_edit()
+    assert dialog._selected_id == copied and dialog.host.library.resolve_template(copied)
+    dialog.undo_edit()
+    assert dialog.capture_edit_snapshot() == original
+    dialog.redo_edit()
+    assert dialog._selected_id == copied
+    dialog.redo_edit()
+    assert dialog.host.library.templates == ()
+    assert len(runner.calls) == 1
+
+
+def test_slice2_delete_default_and_replacement_restored(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(CatalogManagerDialog, "_question", lambda *args: True)
+    library = NamingLibrary(templates=(TemplateDefinition("custom.one", "One", "{title}"),),
+                            default_template_id="custom.one")
+    window, controller, runner = setup(qtbot, tmp_path, library)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    dialog._show_entry("custom.one")
+    dialog.refresh()
+    dialog.replacement_combo.setCurrentIndex(dialog.replacement_combo.findData("builtin.music-renamer"))
+    dialog.delete_selected()
+    assert dialog.host.library.default_template_id == "builtin.music-renamer"
+    dialog.undo_edit()
+    assert dialog.host.library.default_template_id == "custom.one"
+    assert dialog.host.library.resolve_template("custom.one").display_name == "One"
+    assert dialog.replacement_combo.currentData() == "builtin.music-renamer"
+    assert controller.catalog_configuration.library == library and len(runner.calls) == 1
+    dialog.reject()
+
+
+def test_slice2_rules_edit_and_order(history_manager):
+    dialog, _, runner = history_manager
+    dialog.tabs.setCurrentIndex(1)
+    dialog.alias_editor.add_rule()
+    dialog.alias_editor.table.item(0, 0).setText("A")
+    dialog.alias_editor.table.item(0, 1).setText("B")
+    alias_state = dialog.capture_edit_snapshot()
+    dialog.tabs.setCurrentIndex(2)
+    for value in ("Prefix", "Suffix"):
+        dialog.cleanup_editor.add_rule()
+        row = dialog.cleanup_editor.table.rowCount() - 1
+        dialog.cleanup_editor.table.item(row, 1).setText(value)
+    ordered = dialog.cleanup_editor.rules
+    dialog.cleanup_editor.table.selectRow(1)
+    dialog.cleanup_editor.move_selected_up()
+    assert dialog.cleanup_editor.rules == ordered[::-1]
+    dialog.undo_edit()
+    assert dialog.cleanup_editor.rules == ordered
+    dialog.redo_edit()
+    assert dialog.cleanup_editor.rules == ordered[::-1]
+    while dialog._history_index > 0 and dialog.cleanup_editor.rules:
+        dialog.undo_edit()
+    assert dialog.alias_editor.rules == alias_state.aliases
+    assert len(runner.calls) == 1
+
+
+def test_slice2_failed_add_then_success_resets_history(history_manager, tmp_path):
+    dialog, controller, runner = history_manager
+    dialog.begin_add()
+    dialog.name_edit.setText("Saved")
+    dialog.template_edit.setText("{title}")
+    dialog.save_button.click()
+    request = runner.calls[-1][0]
+    copied_id = dialog._selected_id
+    assert not dialog._adding and copied_id.startswith("custom.")
+    assert not dialog.undo_button.isEnabled()
+    saved_index = dialog._history_index
+    dialog.undo_edit()
+    assert dialog._history_index == saved_index
+    runner.deliver(outcome=Outcome.NOT_COMMITTED, code="permission_denied")
+    assert dialog.undo_button.isEnabled() and dialog._history_index == saved_index
+    normalized = dialog.capture_edit_snapshot()
+    dialog.undo_edit()
+    dialog.redo_edit()
+    assert dialog.capture_edit_snapshot() == normalized
+    assert dialog._selected_id == copied_id and not dialog._adding
+    assert [item.id for item in dialog.host.library.templates] == [copied_id]
+    dialog.save_button.click()
+    request = runner.calls[-1][0]
+    committed = loaded(request.path, replace(request.candidate, revision=1))
+    runner.deliver(committed, outcome=Outcome.COMMITTED)
+    assert controller.catalog_configuration is committed
+    assert len(dialog._history) == 1 and dialog._history_index == 0
+    assert not dialog.undo_button.isEnabled() and not dialog.redo_button.isEnabled()
+
+
+@pytest.mark.parametrize("code,outcome", [
+    ("stale_save", Outcome.NOT_COMMITTED), ("commit_outcome_unknown", Outcome.UNKNOWN)])
+def test_slice2_unknown_readback_adopt_history(history_manager, code, outcome):
+    dialog, controller, runner = history_manager
+    dialog.copy_selected()
+    dialog.save_button.click()
+    runner.deliver(code=code, outcome=outcome)
+    history = tuple(dialog._history)
+    index = dialog._history_index
+    assert not dialog.undo_button.isEnabled()
+    dialog.undo_edit()
+    assert tuple(dialog._history) == history and dialog._history_index == index
+    dialog.reload_button.click()
+    readback = loaded(runner.calls[-1][0].path, replace(NamingLibrary(), revision=1))
+    runner.deliver(readback)
+    assert tuple(dialog._history) == history and not dialog.undo_button.isEnabled()
+    count = len(runner.calls)
+    dialog.reset_button.click()
+    assert controller.catalog_configuration is readback
+    assert len(runner.calls) == count and len(dialog._history) == 1
+
+
+def test_slice2_native_text_focus_and_shortcuts(history_manager, qtbot, monkeypatch):
+    from PySide6.QtCore import Qt
+    dialog, _, runner = history_manager
+    dialog.begin_add()
+    dialog.name_edit.setFocus()
+    qtbot.keyClicks(dialog.name_edit, "Name")
+    assert not dialog.undo_shortcut.isEnabled()
+    # Native text undo must never invoke the dialog's restore path.
+    restores = []
+    original = dialog.restore_edit_snapshot
+    def tracked_restore(snapshot):
+        restores.append(snapshot)
+        return original(snapshot)
+    monkeypatch.setattr(dialog, "restore_edit_snapshot", tracked_restore)
+    qtbot.keyClick(dialog.name_edit, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert dialog._adding and dialog.name_edit.text() == ""
+    qtbot.keyClick(dialog.name_edit, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert dialog._adding and restores == []
+    qtbot.keyClick(dialog.name_edit, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    assert dialog._adding and restores == []
+    dialog.template_edit.setFocus()
+    assert dialog._history_merge_key is None
+    dialog.template_edit.setText("{title}")
+    dialog.tabs.setCurrentIndex(1)
+    dialog.alias_editor.add_rule()
+    table = dialog.alias_editor.table
+    table.setCurrentCell(0, 0)
+    table.editItem(table.item(0, 0))
+    qtbot.waitUntil(lambda: isinstance(QApplication.focusWidget(), QLineEdit))
+    assert not dialog.undo_shortcut.isEnabled()
+    editor = QApplication.focusWidget()
+    qtbot.keyClicks(editor, "Artist")
+    qtbot.keyClick(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClick(editor, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    assert restores == []
+    dialog.save_button.setFocus()
+    qtbot.waitUntil(lambda: dialog.undo_shortcut.isEnabled())
+    # A shortcut outside text editing invokes exactly one dialog restoration.
+    qtbot.keyClick(dialog.save_button, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert len(restores) == 1
+    qtbot.keyClick(dialog.save_button, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    assert len(restores) == 2
+    assert len(runner.calls) == 1
+
+
+def test_slice2_restore_builtin_protection(history_manager):
+    dialog, _, _ = history_manager
+    original = dialog.capture_edit_snapshot()
+    with pytest.raises(NamingSessionError, match="protected_template"):
+        dialog.restore_edit_snapshot(replace(original, name="Change builtin"))
+    assert dialog.capture_edit_snapshot() == original
+
+def test_slice2_generation_context_and_restore_guards(history_manager, monkeypatch):
+    dialog, controller, runner = history_manager
+    dialog.copy_selected()
+    snapshot = dialog._history[0]
+    state = dialog.host.session.state
+    config, revision = controller.catalog_configuration, controller.input_revision
+    generation = dialog._form_generation
+    dialog.restore_edit_snapshot(snapshot)
+    assert dialog._form_generation > generation
+    assert dialog.host.session.state.draft_generation > state.draft_generation
+    assert dialog.host.session.state.library_draft.base_token == state.library_draft.base_token
+    assert controller.catalog_configuration is config and controller.input_revision == revision
+    assert len(runner.calls) == 1
+    for field in ("_confirming", "_close_in_progress"):
+        with monkeypatch.context() as patch:
+            patch.setattr(dialog, field, True)
+            with pytest.raises(NamingSessionError):
+                dialog.restore_edit_snapshot(snapshot)
+    with monkeypatch.context() as patch:
+        patch.setattr(dialog.host, "importing", True)
+        with pytest.raises(NamingSessionError):
+            dialog.restore_edit_snapshot(snapshot)
+    assert len(runner.calls) == 1
+
+
+def test_slice2_undelivered_save_preserves_history(history_manager, monkeypatch):
+    dialog, controller, runner = history_manager
+    dialog.copy_selected()
+    with monkeypatch.context() as patch:
+        def fail(result):
+            raise RuntimeError("delivery failure")
+        patch.setattr(dialog.host.session, "accept_result", fail)
+        dialog.save_button.click()
+        request = runner.calls[-1][0]
+        before = tuple(dialog._history)
+        result = runner.deliver(loaded(request.path, replace(request.candidate, revision=1)),
+                                outcome=Outcome.COMMITTED)
+    assert tuple(dialog._history) == before and not dialog.undo_button.isEnabled()
+    with pytest.raises(NamingSessionError):
+        dialog.restore_edit_snapshot(before[0])
+    dialog.delivery_button.click()
+    assert len(runner.calls) == 2 and controller.catalog_configuration is result.observation
+    assert len(dialog._history) == 1 and not dialog.undo_button.isEnabled()
+
+
+def test_slice2_success_then_another_failed_add_is_normalized(history_manager):
+    dialog, _, runner = history_manager
+    dialog.copy_selected()
+    dialog.save()
+    first = runner.calls[-1][0]
+    runner.deliver(loaded(first.path, replace(first.candidate, revision=1)), outcome=Outcome.COMMITTED)
+    assert len(dialog._history) == 1
+    dialog.begin_add()
+    dialog.name_edit.setText("Second")
+    dialog.template_edit.setText("{title}")
+    dialog.save()
+    second_id = dialog._selected_id
+    runner.deliver(code="permission_denied", outcome=Outcome.NOT_COMMITTED)
+    dialog.undo_edit()
+    dialog.redo_edit()
+    assert not dialog._adding and dialog._selected_id == second_id
+    dialog.save()
+    assert [item.id for item in runner.calls[-1][0].candidate.templates].count(second_id) == 1
+    runner.deliver(code="permission_denied", outcome=Outcome.NOT_COMMITTED)
+
+
+def test_slice2_navigation_preserves_history_and_undo_to_dirty_open(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(CatalogManagerDialog, "_question", lambda *args: True)
+    window, _, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window.naming_host.copy("builtin.music-renamer", "Retained")
+    window._manager_requested()
+    dialog = window.manager_dialog
+    opened = dialog.capture_edit_snapshot()
+    count = len(dialog._history)
+    dialog.tabs.setCurrentIndex(1)
+    dialog.tabs.setCurrentIndex(0)
+    dialog.list.setCurrentRow(1)
+    assert len(dialog._history) == count
+    dialog.begin_add()
+    dialog.undo_edit()
+    assert dialog.host.dirty  # The opening state was already an unsaved draft.
+    assert dialog.host.library.templates == opened.library.templates
+    assert len(runner.calls) == 1
+    dialog.reject()
+
+
+def test_slice2_clean_readback_preserves_history_until_explicit_adopt(history_manager):
+    dialog, controller, runner = history_manager
+    dialog.copy_selected()
+    dialog.undo_edit()
+    assert not dialog.host.dirty and dialog.redo_button.isEnabled()
+    history = tuple(dialog._history)
+    dialog.details_button.click()
+    dialog.reload_button.click()
+    readback = loaded(runner.calls[-1][0].path, replace(NamingLibrary(), revision=1), digest="b")
+    runner.deliver(readback)
+    assert tuple(dialog._history) == history
+    assert not dialog.redo_button.isEnabled()
+    dialog.reset_button.click()
+    assert len(dialog._history) == 1 and controller.catalog_configuration is readback
+
+def test_slice2_late_old_result_does_not_reset_new_history(history_manager):
+    dialog, controller, runner = history_manager
+    dialog.copy_selected()
+    dialog.save()
+    first = runner.calls[-1][0]
+    committed = loaded(first.path, replace(first.candidate, revision=1))
+    old_callback = runner.calls[-1][2]
+    result = runner.deliver(committed, outcome=Outcome.COMMITTED)
+    dialog.begin_add()
+    dialog.name_edit.setText("Still editing")
+    dialog.template_edit.setText("{invalid")
+    dialog.save()
+    before = dialog.capture_edit_snapshot()
+    history, index = tuple(dialog._history), dialog._history_index
+    feedback = dialog.status_label.text()
+    old_callback(result)
+    assert dialog.capture_edit_snapshot() == before
+    assert tuple(dialog._history) == history and dialog._history_index == index
+    assert dialog.status_label.text() == feedback
+    assert controller.catalog_configuration is committed and len(runner.calls) == 2

@@ -342,3 +342,53 @@ def test_media_busy_close_veto_does_not_seal_idle_catalog(integrated, monkeypatc
     window.manager_host.reload()
     runner.finish(library)
     assert window.close()
+
+def test_slice2_history_dirty_close_and_pending_late_commit(integrated):
+    window, _, runner, library = integrated
+    dialog, manager = open_manager(integrated)
+    opened = dialog.capture_edit_snapshot()
+    dialog.copy_selected()
+    copied = dialog._selected_id
+    dialog._ask = lambda _: False
+    assert not window.close()
+    assert manager.terminal_owner_available
+    dialog.undo_edit()
+    assert dialog.capture_edit_snapshot() == opened
+    assert not manager.dirty and not dialog.form_dirty
+    dialog.redo_edit()
+    assert dialog._selected_id == copied
+    dialog.save()
+    index = dialog._history_index
+    assert not window.close() and runner.calls[-1][1].is_set()
+    dialog.undo_edit()
+    assert dialog._history_index == index
+    committed = LoadedNamingLibrary(replace(manager.library, revision=1),
+        LibraryToken(library.token.path, 1, "c" * 64))
+    runner.finish(committed)
+    assert manager.active is committed and window.controller.catalog_configuration is committed
+    assert len(dialog._history) == 1 and not dialog.undo_button.isEnabled()
+
+
+def test_slice2_history_media_active_veto_and_close_confirmation(integrated, monkeypatch):
+    window, _, runner, library = integrated
+    dialog, manager = open_manager(integrated)
+    dialog.copy_selected()
+    snapshot = dialog.capture_edit_snapshot()
+    monkeypatch.setattr(window.dialog_service, "show_operation_in_progress", lambda *_: None)
+    window.controller.set_busy_task(BusyTask.SCANNING)
+    assert not window.close()
+    dialog.undo_edit()
+    assert dialog.capture_edit_snapshot() == snapshot and manager.terminal_owner_available
+    window.controller.set_busy_task(BusyTask.NONE)
+
+    attempts = []
+    def refuse(reason):
+        attempts.append(dialog.capture_edit_snapshot())
+        dialog.undo_edit()  # Modal confirmation must not authorize history restore.
+        assert dialog.capture_edit_snapshot() == attempts[-1]
+        return False
+    dialog._ask = refuse
+    assert not window.close()
+    assert attempts and manager.terminal_owner_available
+    assert len(runner.calls) == 1
+    dialog._ask = lambda _: True

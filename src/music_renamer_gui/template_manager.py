@@ -28,6 +28,28 @@ from .shared_rules_editor import SharedRulesEditor
 
 
 @dataclass(frozen=True, slots=True)
+class LibraryEditValues:
+    """Editable, validated content only. Persistence identity stays in Session."""
+    templates: tuple[TemplateDefinition, ...]
+    default_template_id: str
+    artist_aliases: tuple[ArtistAliasRule, ...]
+    title_cleanup_rules: tuple[TitleCleanupRule, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ManagerEditSnapshot:
+    library: LibraryEditValues
+    selected_id: str | None
+    adding: bool
+    selection_missing: bool
+    replacement_id: str | None
+    name: str
+    template: str
+    aliases: tuple[ArtistAliasRule, ...]
+    cleanup: tuple[TitleCleanupRule, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ManagerTerminalNotice:
     """Projection of one accepted Session outcome, never the Manager draft.
 
@@ -220,6 +242,19 @@ class TemplateManagerHost(QObject):
     def _apply(self, library):
         self.session.set_library_draft(library)
         self.changed.emit()
+
+    def restore_library_edits(self, values: LibraryEditValues):
+        """Restore memory-only edits against the current draft's original base."""
+        library = self._draft()
+        if self.undelivered_result is not None or self.session.state.reconciliations:
+            raise NamingSessionError("reconciliation_required")
+        if not isinstance(values, LibraryEditValues):
+            raise TypeError("Expected LibraryEditValues")
+        candidate = replace(library, templates=values.templates,
+                            default_template_id=values.default_template_id,
+                            artist_aliases=values.artist_aliases,
+                            title_cleanup_rules=values.title_cleanup_rules)
+        self._apply(candidate)
 
     def add(self, name, template, *, template_id=None):
         library = self._draft()

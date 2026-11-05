@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
+from contextlib import contextmanager
 from pathlib import Path
 from weakref import ref
 
 from shiboken6 import isValid
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QToolButton
+from PySide6.QtCore import Qt, QTimer, QSignalBlocker
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton, QToolButton
 
 from music_renamer_core.naming_library import (
     NamingLibrary, LegacyNamingSource, convert_legacy_naming_settings,
@@ -21,7 +23,8 @@ from .controller import BusyTask, NamingReadiness
 from .naming_session import NamingSessionError, Operation, Outcome
 from .naming_store_runner import ThreadPoolStoreRunner
 from .settings import default_settings_path
-from .template_manager import TemplateManagerHost, TemplateManagerDialog
+from .template_manager import (TemplateManagerHost, TemplateManagerDialog,
+                               LibraryEditValues, ManagerEditSnapshot)
 
 
 def default_catalog_path() -> Path:
@@ -150,6 +153,12 @@ class CatalogHost(TemplateManagerHost):
 class CatalogManagerDialog(TemplateManagerDialog):
     """Reuse all three editor forms and their dirty/close/reconciliation guards."""
     def __init__(self, host, parent=None, *, ask=None):
+        self._history = []
+        self._history_index = -1
+        self._history_suspended = 0
+        self._history_merge_key = None
+        self._history_context = None
+        self._history_commit = None
         self._import_cancelled = False
         self._import_error = None
         super().__init__(host, parent, ask=ask)
@@ -157,6 +166,25 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self.destroyed.connect(lambda: _import_dialog_destroyed(owner_ref, dialog_ref))
         self.setWindowTitle("管理命名設定")
         self.save_button.setText("保存變更")
+        actions = self.layout().itemAt(self.layout().count() - 1).layout()
+        self.undo_button = QPushButton("復原")
+        self.redo_button = QPushButton("重做")
+        self.undo_button.setToolTip("復原設定編輯；不影響主視窗的檔案復原。")
+        self.redo_button.setToolTip("重做設定編輯；不影響主視窗的檔案復原。")
+        self.undo_button.clicked.connect(self.undo_edit)
+        self.redo_button.clicked.connect(self.redo_edit)
+        actions.insertWidget(0, self.undo_button)
+        actions.insertWidget(1, self.redo_button)
+        actions.removeWidget(self.save_button)
+        actions.addWidget(self.save_button)
+        self.undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self.redo_shortcut = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self.undo_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.redo_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.undo_shortcut.activated.connect(self.undo_edit)
+        self.redo_shortcut.activated.connect(self.redo_edit)
+        QApplication.instance().focusChanged.connect(self._history_focus_changed)
+        self.tabs.currentChanged.connect(self._end_history_merge)
         self.apply_button.hide()
         self.draft_label.hide()
         self.details_button = QToolButton(self)
@@ -189,9 +217,237 @@ class CatalogManagerDialog(TemplateManagerDialog):
             self.setup_buttons.append(button)
         self.layout().insertLayout(2, row)
         self.refresh()
+        self._reset_edit_history()
+
+    def capture_edit_snapshot(self):
+        library = self.host.library
+        if library is None:
+            return None
+        values = LibraryEditValues(library.templates, library.default_template_id,
+                                   library.artist_aliases, library.title_cleanup_rules)
+        return ManagerEditSnapshot(values, self._selected_id, self._adding,
+                                   self._selection_missing, self.replacement_combo.currentData(),
+                                   self.name_edit.text(), self.template_edit.text(),
+                                   self.alias_editor.rules, self.cleanup_editor.rules)
+
+    def _history_available(self):
+        if not isValid(self) or not isValid(self.host):
+            return False
+        state = self.host.session.state
+        return (isValid(self) and not self._close_accepted and not self.close_in_progress
+                and not self._confirming and not self._applying and not self._history_suspended
+                and self.host.terminal_owner_available and not self.host.importing
+                and self.host.controller.busy_task is BusyTask.NONE
+                and self.host.undelivered_result is None and not state.reconciliations
+                and isinstance(state.library, LoadedNamingLibrary)
+                and self._history_context == (id(self.host.active), id(state.library)))
+
+    def _reset_edit_history(self):
+        snapshot = self.capture_edit_snapshot()
+        self._history = [snapshot] if snapshot is not None else []
+        self._history_index = len(self._history) - 1
+        self._history_merge_key = None
+        self._history_context = (id(self.host.active), id(self.host.session.state.library))
+        self._update_history_actions()
+
+    def _sync_edit_history(self):
+        if not hasattr(self, "undo_button") or self._history_suspended:
+            return
+        result = self.host.last_result
+        state = self.host.session.state
+        applied = (isinstance(state.library, LoadedNamingLibrary)
+                   and self.host.active is state.library
+                   and self.host.controller.catalog_configuration == state.library
+                   and self.host.controller.naming_ready and not self.host.dirty
+                   and not self.form_dirty and not state.reconciliations)
+        if (applied and result is not None and result.outcome is Outcome.COMMITTED
+                and self.host.last_result_current
+                and result.observation == state.library
+                and result.request.operation_id != self._history_commit):
+            self._history_commit = result.request.operation_id
+            self._reset_edit_history()
+        elif not self._history and applied:
+            self._reset_edit_history()
+        self._update_history_actions()
+
+    def _update_history_actions(self):
+        if not hasattr(self, "undo_button"):
+            return
+        available = self._history_available()
+        undo = available and self._history_index > 0
+        redo = available and self._history_index < len(self._history) - 1
+        self.undo_button.setEnabled(undo)
+        self.redo_button.setEnabled(redo)
+        # Native text undo owns the key even when its own history is empty.
+        focus = QApplication.focusWidget()
+        text_focus = isinstance(focus, QLineEdit) and self.isAncestorOf(focus)
+        self.undo_shortcut.setEnabled(undo and not text_focus)
+        self.redo_shortcut.setEnabled(redo and not text_focus)
+
+    def _end_history_merge(self, *args):
+        self._history_merge_key = None
+
+    def _history_focus_changed(self, old, new):
+        self._end_history_merge()
+        self._update_history_actions()
+
+    def _record_edit_snapshot(self, merge_key=None):
+        if not self._history_available():
+            return
+        snapshot = self.capture_edit_snapshot()
+        if self._history_index < 0:
+            self._reset_edit_history()
+            return
+        if snapshot == self._history[self._history_index]:
+            return
+        del self._history[self._history_index + 1:]
+        if merge_key is not None and merge_key == self._history_merge_key and self._history_index > 0:
+            if snapshot == self._history[self._history_index - 1]:
+                self._history.pop()
+                self._history_index -= 1
+                merge_key = None
+            else:
+                self._history[self._history_index] = snapshot
+        else:
+            self._history.append(snapshot)
+            if len(self._history) > 50:
+                self._history.pop(0)
+            self._history_index = len(self._history) - 1
+        self._history_merge_key = merge_key
+        self._update_history_actions()
+
+    @contextmanager
+    def _history_action(self):
+        if self._history and self._history_available():
+            self._history[self._history_index] = self.capture_edit_snapshot()
+        self._history_merge_key = None
+        self._history_suspended += 1
+        try:
+            yield
+        finally:
+            self._history_suspended -= 1
+            if isValid(self) and isValid(self.host):
+                self.refresh()
+
+    def restore_edit_snapshot(self, snapshot):
+        if not self._history_available():
+            raise NamingSessionError("busy")
+        if not isinstance(snapshot, ManagerEditSnapshot):
+            raise TypeError("Expected ManagerEditSnapshot")
+        # Check selection and built-in fields before changing any memory draft.
+        library = replace(self.host.library, templates=snapshot.library.templates,
+                          default_template_id=snapshot.library.default_template_id,
+                          artist_aliases=snapshot.library.artist_aliases,
+                          title_cleanup_rules=snapshot.library.title_cleanup_rules)
+        if not snapshot.adding and snapshot.selected_id is not None:
+            definition = library.resolve_template(snapshot.selected_id)
+            if definition.id.startswith("builtin.") and (
+                    snapshot.name != definition.display_name or snapshot.template != definition.template):
+                raise NamingSessionError("protected_template")
+        host, generation, state = self.host, self._form_generation, self.host.session.state
+        with self._history_action():
+            host.restore_library_edits(snapshot.library)
+            after = host.session.state
+            if (not isValid(self) or self.host is not host or not host.terminal_owner_available
+                    or generation != self._form_generation or after.library is not state.library
+                    or after.draft_generation != state.draft_generation + 1
+                    or host.library != library):
+                raise NamingSessionError("form_changed")
+            self._selected_id = snapshot.selected_id
+            self._adding = snapshot.adding
+            self._selection_missing = snapshot.selection_missing
+            definition = (library.resolve_template(snapshot.selected_id)
+                          if snapshot.selected_id is not None and not snapshot.adding else None)
+            self._form_base = (definition.display_name, definition.template) if definition else ("", "")
+            self._form_token = self._current_form_token()
+            self._sync_rules()
+            with QSignalBlocker(self.name_edit), QSignalBlocker(self.template_edit):
+                self.name_edit.setText(snapshot.name)
+                self.template_edit.setText(snapshot.template)
+            self.alias_editor.set_rules(snapshot.aliases)
+            self.cleanup_editor.set_rules(snapshot.cleanup)
+            self._form_generation += 1
+            self._validation_feedback = None
+        with QSignalBlocker(self.replacement_combo):
+            index = self.replacement_combo.findData(snapshot.replacement_id)
+            self.replacement_combo.setCurrentIndex(max(index, 0))
+
+    def _step_edit_history(self, step):
+        self._history_merge_key = None
+        target = self._history_index + step
+        if not self._history_available() or not 0 <= target < len(self._history):
+            return
+        snapshot = self._history[target]
+        try:
+            self.restore_edit_snapshot(snapshot)
+        except (NamingSessionError, ValueError, RuntimeError) as error:
+            self._error(error)
+        else:
+            self._history_index = target
+        self._update_history_actions()
+
+    def undo_edit(self):
+        self._step_edit_history(-1)
+
+    def redo_edit(self):
+        self._step_edit_history(1)
+
+    def begin_add(self):
+        with self._history_action():
+            super().begin_add()
+        self._record_edit_snapshot()
+
+    def copy_selected(self):
+        with self._history_action():
+            super().copy_selected()
+        self._record_edit_snapshot()
+
+    def delete_selected(self):
+        with self._history_action():
+            super().delete_selected()
+        self._record_edit_snapshot()
+
+    def _selection_changed(self, current, previous):
+        before = self.capture_edit_snapshot()
+        unsaved_text = self.template_form_dirty
+        with self._history_action():
+            super()._selection_changed(current, previous)
+        after = self.capture_edit_snapshot()
+        if before is not None and after is not None and self._history:
+            if unsaved_text and before != after:
+                self._record_edit_snapshot()
+            else:
+                self._history[self._history_index] = after
+        self._update_history_actions()
+
+    def save(self):
+        self._history_merge_key = None
+        with self._history_action():
+            super().save()
+        # Validation may have folded an ADD into the draft before a failed SAVE.
+        # Keep the current entry normalized, preserving older undo steps and IDs.
+        if self._history and self.host.library is not None:
+            self._history[self._history_index] = self.capture_edit_snapshot()
+        self._sync_edit_history()
+
+    def reload(self):
+        self._history_merge_key = None
+        super().reload()
+
+    def use_loaded_library(self):
+        with self._history_action():
+            super().use_loaded_library()
+        state = self.host.session.state
+        if (self.host.active is state.library and not self.host.dirty and not self.form_dirty
+                and self.host.controller.catalog_configuration == state.library
+                and self.host.controller.naming_ready and not state.reconciliations):
+            self._reset_edit_history()
 
     def refresh(self):
+        if self._history_suspended:
+            return
         super().refresh()
+        self._sync_edit_history()
         if not hasattr(self, "setup_buttons"):
             return
         missing = isinstance(self.host.session.state.library, MissingNamingLibrary)
@@ -221,6 +477,7 @@ class CatalogManagerDialog(TemplateManagerDialog):
                                      and self.host.undelivered_result is None)
         self.delivery_button.setText("接收已完成的結果")
         self.delivery_button.setVisible(self.delivery_button.isEnabled())
+        self._update_history_actions()
 
     def _render_status(self):
         super()._render_status()
@@ -295,6 +552,15 @@ class CatalogManagerDialog(TemplateManagerDialog):
         super()._form_edited(*args)
         self._render_status()
         self._update_actions()
+        sender = self.sender()
+        if sender in (self.name_edit, self.template_edit):
+            key = sender
+        elif sender in (self.alias_editor, self.cleanup_editor) and sender.edit_key is not None:
+            key = (sender, sender.edit_key)
+        else:
+            key = None
+        if not self._history_suspended:
+            self._record_edit_snapshot(key)
 
     def _editable(self):
         return super()._editable() and not self.host.importing

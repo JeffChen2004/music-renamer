@@ -16,6 +16,7 @@ class SharedRulesEditor(QWidget):
         super().__init__(parent)
         self.cleanup = cleanup
         self._syncing = False
+        self.edit_key = None
         self.table = QTableWidget(0, 2, self)
         self.table.setHorizontalHeaderLabels(("類型", "文字") if cleanup else ("原始藝人名稱", "標準藝人名稱"))
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -81,10 +82,13 @@ class SharedRulesEditor(QWidget):
 
     def _edited(self, *args):
         if not self._syncing:
+            item = args[0] if args and isinstance(args[0], QTableWidgetItem) else None
+            self.edit_key = (item.row(), item.column()) if item is not None else None
             self.changed.emit()
 
     def _replace_rows(self, rules, selected):
         self.set_rules(rules, selected=selected)
+        self.edit_key = None
         self.changed.emit()
 
     def add_rule(self):
