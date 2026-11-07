@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from threading import get_ident
 from uuid import UUID, uuid4
+from unicodedata import normalize
 from weakref import ref
 from shiboken6 import isValid
 
@@ -37,6 +38,14 @@ class LibraryEditValues:
 
 
 @dataclass(frozen=True, slots=True)
+class TemplateWorkingCopy:
+    id: str
+    display_name: str
+    template: str
+    is_new: bool
+
+
+@dataclass(frozen=True, slots=True)
 class ManagerEditSnapshot:
     library: LibraryEditValues
     selected_id: str | None
@@ -47,6 +56,7 @@ class ManagerEditSnapshot:
     template: str
     aliases: tuple[ArtistAliasRule, ...]
     cleanup: tuple[TitleCleanupRule, ...]
+    working_templates: tuple[TemplateWorkingCopy, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -320,6 +330,46 @@ class TemplateManagerHost(QObject):
                             title_cleanup_rules=title_cleanup_rules)
         self._apply(candidate)
         return affected_id
+
+    def update_template_forms(self, edits: tuple[TemplateWorkingCopy, ...], *,
+                              artist_aliases, title_cleanup_rules):
+        """Validate every working template and both rule pages before one mutation."""
+        library = self._draft()
+        if not isinstance(edits, tuple):
+            raise TypeError("Expected immutable template edits")
+        definitions = {entry.id: entry for entry in library.templates}
+        seen = set()
+        for entry in edits:
+            if not isinstance(entry, TemplateWorkingCopy):
+                raise TypeError("Expected TemplateWorkingCopy")
+            if entry.id.startswith("builtin."):
+                raise NamingLibraryError("protected_template", "內建範本不可修改。", field="templates")
+            if entry.id in seen or entry.is_new and entry.id in definitions:
+                raise NamingLibraryError("duplicate_template_id", f"重複的範本 ID：{entry.id}", field="templates")
+            if not entry.is_new and entry.id not in definitions:
+                raise NamingLibraryError("missing_template", f"範本已不存在：{entry.id}", field="templates")
+            seen.add(entry.id)
+            try:
+                definitions[entry.id] = TemplateDefinition(entry.id, entry.display_name, entry.template)
+            except NamingLibraryError as error:
+                raise NamingLibraryError(error.code,
+                    f"範本「{entry.display_name or '未命名範本'}」[{entry.id}]：{error.field} · {error}",
+                    field=f"templates[{entry.id}].{error.field}", issues=error.issues) from error
+        try:
+            candidate = replace(library, templates=tuple(definitions.values()),
+                                artist_aliases=artist_aliases, title_cleanup_rules=title_cleanup_rules)
+        except NamingLibraryError as error:
+            if error.code != "duplicate_template_name":
+                raise
+            # Core decides validity; this lookup only identifies the conflicting UI rows.
+            groups = {}
+            for entry in (*(item for item in library.available_templates if item.id.startswith("builtin.")), *definitions.values()):
+                groups.setdefault(normalize("NFC", entry.display_name).casefold(), []).append(entry)
+            conflicts = [f"{entry.display_name} [{entry.id}]" for group in groups.values()
+                         if len(group) > 1 for entry in group]
+            raise NamingLibraryError(error.code, "範本名稱重複：" + "、".join(conflicts),
+                                     field="templates.display_name") from error
+        self._apply(candidate)
 
     def delete(self, template_id, *, replacement_default_id=None):
         library = self._draft()
@@ -633,6 +683,16 @@ class TemplateManagerDialog(QDialog):
         self._show_entry(requested_id)
         self.refresh()
 
+    def _template_list_entries(self):
+        return self.host.library.available_templates
+
+    def _template_list_label(self, entry):
+        kind = "內建" if entry.id.startswith("builtin.") else "自訂"
+        return f"[{kind}] {entry.display_name}"
+
+    def _reset_template_edits(self):
+        """Hook for view-local text after a confirmed discard or adoption."""
+
     def refresh(self):
         library = self.host.library
         state = self.host.session.state
@@ -662,14 +722,14 @@ class TemplateManagerDialog(QDialog):
             self.replacement_combo.clear()
             self.replacement_combo.addItem("請明確選擇", None)
             if library is not None:
-                for entry in library.available_templates:
-                    kind = "內建" if entry.id.startswith("builtin.") else "自訂"
-                    item = QListWidgetItem(f"[{kind}] {entry.display_name}")
+                valid_ids = {entry.id for entry in library.available_templates}
+                for entry in self._template_list_entries():
+                    item = QListWidgetItem(self._template_list_label(entry))
                     item.setData(Qt.ItemDataRole.UserRole, entry.id)
                     self.list.addItem(item)
                     if entry.id == self._selected_id:
                         self.list.setCurrentItem(item)
-                    else:
+                    elif entry.id in valid_ids:
                         self.replacement_combo.addItem(entry.display_name, entry.id)
                 if self._selected_id is None and not self._adding and not self._selection_missing:
                     self._show_entry(library.available_templates[0].id)
@@ -871,6 +931,7 @@ class TemplateManagerDialog(QDialog):
                     or after.library_draft is None
                     or after.library_draft.library is not before.library.library):
                 raise NamingSessionError("form_changed")
+            self._reset_template_edits()
             self._selected_id = None
             self._selection_missing = False
             self._adding = False
@@ -906,6 +967,7 @@ class TemplateManagerDialog(QDialog):
             if (generation != self._form_generation or not self.host.terminal_owner_available
                     or self.host.session.state.draft_generation != before.draft_generation + 1):
                 return
+            self._reset_template_edits()
             self._selected_id = None
             self._selection_missing = False
             self._adding = False

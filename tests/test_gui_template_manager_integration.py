@@ -77,6 +77,27 @@ def test_entry_single_instance_modal_and_selection_exclusion(integrated):
     assert window.template_selector.isEnabled()
 
 
+def test_slice3_blank_row_survives_media_active_window_close_veto(integrated, monkeypatch):
+    window, _, runner, _ = integrated
+    monkeypatch.setattr(window.dialog_service, "show_operation_in_progress", lambda *_: None)
+    dialog, host = open_manager(integrated)
+    dialog.begin_add()
+    snapshot = dialog.capture_edit_snapshot()
+    config = window.controller.catalog_configuration
+    window.controller.set_busy_task(BusyTask.SCANNING)
+    assert not window.close()
+    assert not host._closing and not window._exit_accepted
+    assert dialog.capture_edit_snapshot() == snapshot
+    assert len(runner.calls) == 1 and window.controller.catalog_configuration is config
+    window.controller.set_busy_task(BusyTask.NONE)
+    dialog._ask = lambda _: False
+    dialog.reject()
+    assert not dialog._close_accepted
+    dialog._ask = lambda _: True
+    dialog.reject()
+    assert window.manager_dialog is None and not host.dirty
+
+
 @pytest.mark.parametrize("busy", [BusyTask.SCANNING, BusyTask.PREFLIGHT, BusyTask.RENAMING, BusyTask.UNDOING])
 def test_entry_media_guards(integrated, busy):
     window, _, mr, _ = integrated

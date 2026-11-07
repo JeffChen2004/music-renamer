@@ -811,7 +811,7 @@ def test_slice2_cross_tab_history_invalid_text_and_no_io(history_manager):
     assert controller.input_revision == revision
     assert {field.name for field in fields(ManagerEditSnapshot)} == {
         "library", "selected_id", "adding", "selection_missing", "replacement_id",
-        "name", "template", "aliases", "cleanup"}
+        "name", "template", "aliases", "cleanup", "working_templates"}
 
 
 def test_slice2_history_limit_dedup_and_branch(history_manager):
@@ -840,7 +840,9 @@ def test_slice2_template_copy_delete_stable_ids(history_manager):
     dialog.delete_selected()
     assert copied not in [item.id for item in dialog.host.library.templates]
     dialog.undo_edit()
-    assert dialog._selected_id == copied and dialog.host.library.resolve_template(copied)
+    assert dialog._selected_id == copied
+    assert copied in [item.id for item in dialog._template_working]
+    assert dialog.host.library.templates == ()
     dialog.undo_edit()
     assert dialog.capture_edit_snapshot() == original
     dialog.redo_edit()
@@ -1010,7 +1012,7 @@ def test_slice2_generation_context_and_restore_guards(history_manager, monkeypat
     dialog.restore_edit_snapshot(snapshot)
     assert dialog._form_generation > generation
     assert dialog.host.session.state.draft_generation > state.draft_generation
-    assert dialog.host.session.state.library_draft.base_token == state.library_draft.base_token
+    assert dialog.host.session.state.library_draft.base_token == state.library.token
     assert controller.catalog_configuration is config and controller.input_revision == revision
     assert len(runner.calls) == 1
     for field in ("_confirming", "_close_in_progress"):
@@ -1121,3 +1123,317 @@ def test_slice2_late_old_result_does_not_reset_new_history(history_manager):
     assert tuple(dialog._history) == history and dialog._history_index == index
     assert dialog.status_label.text() == feedback
     assert controller.catalog_configuration is committed and len(runner.calls) == 2
+
+
+def select_template(dialog, template_id):
+    from PySide6.QtCore import Qt
+    for row in range(dialog.list.count()):
+        item = dialog.list.item(row)
+        if item.data(Qt.ItemDataRole.UserRole) == template_id:
+            dialog.list.setCurrentItem(item)
+            return
+    raise AssertionError(f"Missing list item: {template_id}")
+
+
+def test_slice3_blank_add_visible_selected_focused_and_dirty(history_manager, qtbot, monkeypatch):
+    dialog, controller, runner = history_manager
+    baseline = dialog.host.session.state
+    config, revision = controller.catalog_configuration, controller.input_revision
+    count = dialog.list.count()
+    dialog.begin_add()
+    target = dialog._selected_id
+    assert target.startswith("custom.") and dialog.list.count() == count + 1
+    assert "未命名範本（未保存）" in dialog.list.currentItem().text()
+    assert dialog.name_edit.text() == dialog.template_edit.text() == ""
+    qtbot.waitUntil(lambda: dialog.name_edit.hasFocus())
+    assert dialog.form_dirty and dialog.save_button.isEnabled()
+    assert dialog.host.session.state is baseline and len(runner.calls) == 1
+    assert controller.catalog_configuration is config and controller.input_revision == revision
+    monkeypatch.setattr(dialog, "_ask", lambda reason: False)
+    dialog.reject()
+    assert not dialog._close_accepted and dialog._selected_id == target
+    monkeypatch.setattr(dialog, "_ask", lambda reason: True)
+    dialog.reject()
+    assert dialog._close_accepted and dialog._template_working == ()
+    assert len(runner.calls) == 1
+
+
+def test_slice3_invalid_text_survives_template_and_tab_navigation(history_manager, monkeypatch):
+    dialog, _, runner = history_manager
+    monkeypatch.setattr(dialog, "_ask", lambda reason: pytest.fail("Navigation must not ask to discard"))
+    dialog.begin_add()
+    first = dialog._selected_id
+    dialog.name_edit.setText("  ")
+    dialog.template_edit.setText("{bad")
+    dialog.begin_add()
+    second = dialog._selected_id
+    dialog.name_edit.setText("Same")
+    dialog.template_edit.setText("{title}")
+    count = len(dialog._history)
+    select_template(dialog, first)
+    assert dialog.name_edit.text() == "  " and dialog.template_edit.text() == "{bad"
+    for index in (1, 2, 0):
+        dialog.tabs.setCurrentIndex(index)
+    select_template(dialog, second)
+    assert dialog.name_edit.text() == "Same" and dialog.template_edit.text() == "{title}"
+    assert len(dialog._history) == count and len(runner.calls) == 1
+    monkeypatch.setattr(dialog, "_ask", lambda reason: True)
+
+
+def test_slice3_copy_raw_invalid_content_unique_names_and_stable_history(history_manager):
+    dialog, controller, runner = history_manager
+    config = controller.catalog_configuration
+    dialog.begin_add()
+    first = dialog._selected_id
+    dialog.name_edit.setText("歌曲")
+    dialog.template_edit.setText("{invalid")
+    dialog.copy_selected()
+    second, name = dialog._selected_id, dialog.name_edit.text()
+    assert first != second and dialog.template_edit.text() == "{invalid"
+    assert name == "歌曲（複本）"
+    select_template(dialog, first)
+    dialog.copy_selected()
+    third = dialog._selected_id
+    assert dialog.name_edit.text() == "歌曲（複本 2）"
+    copied = dialog.capture_edit_snapshot()
+    dialog.undo_edit()
+    assert third not in [entry.id for entry in dialog._template_working]
+    dialog.redo_edit()
+    assert dialog.capture_edit_snapshot() == copied and dialog._selected_id == third
+    dialog.delete_selected()
+    assert dialog._selected_id == second
+    dialog.undo_edit()
+    assert dialog.capture_edit_snapshot() == copied
+    dialog.redo_edit()
+    assert dialog._selected_id == second
+    assert dialog.host.library.templates == () and len(runner.calls) == 1
+    assert controller.catalog_configuration is config
+
+
+@pytest.mark.parametrize("name,body,code", [
+    ("", "{title}", "invalid_text"),
+    ("One", "{title}", "duplicate_template_name"),
+    ("Two", "{invalid}", "invalid_template"),
+])
+def test_slice3_any_invalid_template_is_zero_save_zero_partial_draft(history_manager, name, body, code):
+    dialog, controller, runner = history_manager
+    config = controller.catalog_configuration
+    dialog.begin_add()
+    first = dialog._selected_id
+    dialog.name_edit.setText("One")
+    dialog.template_edit.setText("{title}")
+    dialog.begin_add()
+    second = dialog._selected_id
+    dialog.name_edit.setText(name)
+    dialog.template_edit.setText(body)
+    dialog.alias_editor.add_rule()
+    dialog.alias_editor.table.item(0, 0).setText("A")
+    dialog.alias_editor.table.item(0, 1).setText("B")
+    before = dialog.host.session.state
+    snapshot = dialog.capture_edit_snapshot()
+    dialog.save()
+    assert dialog.host.session.state is before and len(runner.calls) == 1
+    assert dialog.capture_edit_snapshot() == snapshot
+    assert code in dialog.status_label.text() and second in dialog.status_label.text()
+    assert first in [entry.id for entry in dialog._template_working]
+    assert controller.catalog_configuration is config
+
+
+def test_slice3_multiple_templates_and_rules_one_candidate_one_save(history_manager, monkeypatch):
+    dialog, controller, runner = history_manager
+    config = controller.catalog_configuration
+    ids = []
+    for name in ("One", "Two", "Three"):
+        dialog.begin_add()
+        ids.append(dialog._selected_id)
+        dialog.name_edit.setText(name)
+        dialog.template_edit.setText("{title}")
+    dialog.alias_editor.add_rule()
+    dialog.alias_editor.table.item(0, 0).setText("A")
+    dialog.alias_editor.table.item(0, 1).setText("B")
+    dialog.cleanup_editor.add_rule()
+    dialog.cleanup_editor.table.item(0, 1).setText("Prefix")
+    applies = []
+    apply = dialog.host._apply
+    def tracked(candidate):
+        applies.append(candidate)
+        apply(candidate)
+    monkeypatch.setattr(dialog.host, "_apply", tracked)
+    dialog.save()
+    assert len(applies) == 1 and len(runner.calls) == 2
+    request = runner.calls[-1][0]
+    assert request.operation is Operation.SAVE
+    assert [entry.id for entry in request.candidate.templates] == ids
+    assert request.candidate.artist_aliases == (ArtistAliasRule("A", "B"),)
+    assert len(request.candidate.title_cleanup_rules) == 1
+    assert controller.catalog_configuration is config
+    committed = loaded(request.path, replace(request.candidate, revision=1))
+    runner.deliver(committed, outcome=Outcome.COMMITTED)
+    assert controller.catalog_configuration is committed and not dialog.form_dirty
+    assert len(dialog._history) == 1 and dialog._template_working == ()
+
+
+def test_slice3_name_swap_validated_as_complete_candidate(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(CatalogManagerDialog, "_question", lambda *args: True)
+    library = NamingLibrary(templates=(TemplateDefinition("custom.one", "One", "{title}"),
+                                       TemplateDefinition("custom.two", "Two", "{artist}")))
+    window, _, runner = setup(qtbot, tmp_path, library)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    select_template(dialog, "custom.one")
+    dialog.name_edit.setText("Two")
+    select_template(dialog, "custom.two")
+    dialog.name_edit.setText("One")
+    dialog.save()
+    assert len(runner.calls) == 2
+    assert [entry.display_name for entry in runner.calls[-1][0].candidate.templates] == ["Two", "One"]
+    runner.deliver(code="permission_denied", outcome=Outcome.NOT_COMMITTED)
+    dialog.reject()
+
+
+def test_slice3_multi_save_failure_undo_redo_retry_preserves_ids(history_manager):
+    dialog, controller, runner = history_manager
+    config = controller.catalog_configuration
+    for name in ("First", "Second"):
+        dialog.begin_add()
+        dialog.name_edit.setText(name)
+        dialog.template_edit.setText("{title}")
+    ids = [entry.id for entry in dialog._template_working]
+    dialog.save()
+    runner.deliver(code="permission_denied", outcome=Outcome.NOT_COMMITTED)
+    snapshot = dialog.capture_edit_snapshot()
+    assert "[未保存]" in dialog.list.currentItem().text()
+    dialog.undo_edit()
+    dialog.redo_edit()
+    assert dialog.capture_edit_snapshot() == snapshot
+    assert controller.catalog_configuration is config
+    dialog.save()
+    assert [entry.id for entry in runner.calls[-1][0].candidate.templates] == ids
+    assert len(runner.calls) == 3
+    runner.deliver(code="permission_denied", outcome=Outcome.NOT_COMMITTED)
+
+
+def test_slice3_default_delete_requires_existing_replacement(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setattr(CatalogManagerDialog, "_question", lambda *args: True)
+    library = NamingLibrary(templates=(TemplateDefinition("custom.one", "One", "{title}"),),
+                            default_template_id="custom.one")
+    window, controller, runner = setup(qtbot, tmp_path, library)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    dialog.begin_add()
+    new_id = dialog._selected_id
+    select_template(dialog, "custom.one")
+    assert dialog.replacement_combo.findData(new_id) == -1
+    before = dialog.capture_edit_snapshot()
+    state = dialog.host.session.state
+    dialog.delete_selected()
+    assert dialog.host.session.state is state
+    assert dialog.capture_edit_snapshot() == before
+    dialog.replacement_combo.setCurrentIndex(dialog.replacement_combo.findData("builtin.music-renamer"))
+    dialog.delete_selected()
+    assert dialog.host.library.default_template_id == "builtin.music-renamer"
+    assert dialog._selected_id == new_id
+    dialog.undo_edit()
+    assert dialog._selected_id == "custom.one" and dialog.host.library.default_template_id == "custom.one"
+    assert controller.catalog_configuration.library is library and len(runner.calls) == 1
+    dialog.reject()
+
+
+def test_slice3_builtin_readonly_and_tampered_form_cannot_save(history_manager):
+    dialog, controller, runner = history_manager
+    before = dialog.host.session.state
+    config = controller.catalog_configuration
+    assert dialog.name_edit.isReadOnly() and dialog.template_edit.isReadOnly()
+    assert not dialog.delete_button.isEnabled()
+    dialog.delete_selected()
+    dialog.name_edit.setText("Tampered")
+    dialog.save()
+    assert dialog.host.session.state is before and len(runner.calls) == 1
+    assert controller.catalog_configuration is config
+    assert "protected_template" in dialog.status_label.text()
+
+
+def test_slice3_history_limit_multitemplate_roundtrip(history_manager):
+    dialog, controller, runner = history_manager
+    config, revision = controller.catalog_configuration, controller.input_revision
+    for _ in range(65):
+        dialog.begin_add()
+    final = dialog.capture_edit_snapshot()
+    ids = [entry.id for entry in final.working_templates]
+    assert len(ids) == len(set(ids)) == 65 and len(dialog._history) == 50
+    for _ in range(49):
+        dialog.undo_edit()
+    assert dialog._history_index == 0 and len(dialog._template_working) == 16
+    for _ in range(49):
+        dialog.redo_edit()
+    assert dialog.capture_edit_snapshot() == final
+    assert len(runner.calls) == 1 and controller.catalog_configuration is config
+    assert controller.input_revision == revision
+
+
+def test_slice3_readback_keeps_raw_rows_until_explicit_adopt(history_manager):
+    dialog, _, runner = history_manager
+    dialog.begin_add()
+    target = dialog._selected_id
+    dialog.template_edit.setText("{bad")
+    edits, history = dialog._template_working, tuple(dialog._history)
+    dialog.reload()
+    readback = loaded(runner.calls[-1][0].path, replace(NamingLibrary(), revision=1), digest="b")
+    runner.deliver(readback)
+    assert dialog._template_working == edits and tuple(dialog._history) == history
+    assert dialog._selected_id == target and dialog.template_edit.text() == "{bad"
+    assert not dialog.undo_button.isEnabled()
+    count = len(runner.calls)
+    dialog.use_loaded_library()
+    assert dialog._template_working == () and not dialog.form_dirty
+    assert len(dialog._history) == 1 and len(runner.calls) == count
+
+
+def test_slice3_late_load_never_overwrites_new_raw_text(history_manager):
+    dialog, _, runner = history_manager
+    dialog.begin_add()
+    target = dialog._selected_id
+    dialog.reload()
+    old_callback = runner.calls[-1][2]
+    result = runner.deliver(loaded(runner.calls[-1][0].path))
+    dialog.template_edit.setText("{bad-later")
+    before = dialog.capture_edit_snapshot()
+    old_callback(result)
+    assert dialog.capture_edit_snapshot() == before
+    assert dialog._selected_id == target and dialog.template_edit.text() == "{bad-later"
+
+
+def test_slice3_changed_memory_draft_cannot_silently_rebase_raw_edits(history_manager):
+    dialog, controller, runner = history_manager
+    config = controller.catalog_configuration
+    dialog.begin_add()
+    target = dialog._selected_id
+    dialog.name_edit.setText("Working")
+    dialog.template_edit.setText("{title}")
+    # Another controlled Host edit changes the in-memory basis, not its CAS token.
+    dialog.host.copy("builtin.music-renamer", "Other", new_id="custom.other")
+    state = dialog.host.session.state
+    snapshot = dialog.capture_edit_snapshot()
+    dialog.save()
+    assert dialog.host.session.state is state and len(runner.calls) == 1
+    assert dialog.capture_edit_snapshot() == snapshot and dialog._selected_id == target
+    assert controller.catalog_configuration is config
+    dialog.use_loaded_library()
+    assert not dialog.form_dirty and dialog._template_working == ()
+
+
+@pytest.mark.parametrize("page", ["alias", "cleanup"])
+def test_slice3_invalid_rules_do_not_partially_add_valid_templates(history_manager, page):
+    dialog, _, runner = history_manager
+    dialog.begin_add()
+    target = dialog._selected_id
+    dialog.name_edit.setText("Valid")
+    dialog.template_edit.setText("{title}")
+    editor = dialog.alias_editor if page == "alias" else dialog.cleanup_editor
+    editor.add_rule()  # empty rule is invalid
+    state = dialog.host.session.state
+    snapshot = dialog.capture_edit_snapshot()
+    dialog.save()
+    assert dialog.host.session.state is state and len(runner.calls) == 1
+    assert dialog.capture_edit_snapshot() == snapshot
+    assert target not in [entry.id for entry in dialog.host.library.templates]

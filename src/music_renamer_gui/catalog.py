@@ -6,6 +6,8 @@ from dataclasses import replace
 from contextlib import contextmanager
 from pathlib import Path
 from weakref import ref
+from uuid import uuid4
+from unicodedata import normalize
 
 from shiboken6 import isValid
 
@@ -14,7 +16,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton, QToolButton
 
 from music_renamer_core.naming_library import (
-    NamingLibrary, LegacyNamingSource, convert_legacy_naming_settings,
+    NamingLibrary, NamingLibraryError, LegacyNamingSource, convert_legacy_naming_settings,
 )
 from music_renamer_core.naming_library_store import (
     NamingLibraryStore, LoadedNamingLibrary, MissingNamingLibrary, LibraryToken,
@@ -24,7 +26,7 @@ from .naming_session import NamingSessionError, Operation, Outcome
 from .naming_store_runner import ThreadPoolStoreRunner
 from .settings import default_settings_path
 from .template_manager import (TemplateManagerHost, TemplateManagerDialog,
-                               LibraryEditValues, ManagerEditSnapshot)
+                               LibraryEditValues, ManagerEditSnapshot, TemplateWorkingCopy)
 
 
 def default_catalog_path() -> Path:
@@ -153,6 +155,9 @@ class CatalogHost(TemplateManagerHost):
 class CatalogManagerDialog(TemplateManagerDialog):
     """Reuse all three editor forms and their dirty/close/reconciliation guards."""
     def __init__(self, host, parent=None, *, ask=None):
+        self._template_working = ()
+        self._template_working_token = None
+        self._template_working_generation = None
         self._history = []
         self._history_index = -1
         self._history_suspended = 0
@@ -219,7 +224,97 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self.refresh()
         self._reset_edit_history()
 
+    @property
+    def template_form_dirty(self):
+        return bool(self._template_working) or super().template_form_dirty
+
+    def _remember_template_form(self):
+        if self._selected_id is None or self._selected_id.startswith("builtin."):
+            return
+        library = self.host.library
+        if library is None:
+            return
+        existing = next((entry for entry in library.templates if entry.id == self._selected_id), None)
+        working = next((entry for entry in self._template_working if entry.id == self._selected_id), None)
+        if existing is None and working is None:
+            return
+        entry = TemplateWorkingCopy(self._selected_id, self.name_edit.text(), self.template_edit.text(),
+                                    working.is_new if working is not None else existing is None)
+        others = list(self._template_working)
+        index = next((i for i, value in enumerate(others) if value.id == entry.id), len(others))
+        if existing is not None and (entry.display_name, entry.template) == (existing.display_name, existing.template):
+            others = [value for value in others if value.id != entry.id]
+        elif index < len(others):
+            others[index] = entry
+        else:
+            others.append(entry)
+        if not self._template_working and others:
+            self._template_working_token = self._form_token
+            self._template_working_generation = self.host.session.state.draft_generation
+        self._template_working = tuple(others)
+        if not others:
+            self._template_working_token = None
+            self._template_working_generation = None
+
+    def _template_list_entries(self):
+        library = self.host.library
+        edits = {entry.id: entry for entry in self._template_working}
+        existing = library.available_templates
+        ids = {entry.id for entry in existing}
+        return tuple(edits.get(entry.id, entry) for entry in existing) + tuple(
+            entry for entry in self._template_working if entry.id not in ids)
+
+    def _template_list_label(self, entry):
+        dirty = any(value.id == entry.id for value in self._template_working)
+        observation = self.host.session.state.library
+        if isinstance(observation, LoadedNamingLibrary):
+            saved = next((value for value in observation.library.available_templates if value.id == entry.id), None)
+            dirty = dirty or saved != entry
+        if dirty:
+            return f"[未保存] {entry.display_name or '未命名範本（未保存）'}"
+        return super()._template_list_label(entry)
+
+    def _reset_template_edits(self):
+        self._template_working = ()
+        self._template_working_token = None
+        self._template_working_generation = None
+
+    def _check_template_basis(self):
+        if self._template_working and (
+                self._template_working_token != self._current_form_token()
+                or self._template_working_generation != self.host.session.state.draft_generation):
+            raise NamingSessionError("reload_required")
+
+    def _show_entry(self, template_id):
+        entry = next((value for value in self._template_working if value.id == template_id), None)
+        library = self.host.library
+        definition = next((value for value in library.available_templates if value.id == template_id), None)
+        if entry is None and definition is None:
+            raise NamingSessionError("missing_template")
+        self._selected_id = template_id
+        self._selection_missing = False
+        self._adding = entry is not None and entry.is_new
+        self._form_base = (definition.display_name, definition.template) if definition else ("", "")
+        self._form_token = self._current_form_token()
+        value = entry if entry is not None else definition
+        with QSignalBlocker(self.name_edit), QSignalBlocker(self.template_edit):
+            self.name_edit.setText(value.display_name)
+            self.template_edit.setText(value.template)
+
+    def _close_form_checkpoint(self):
+        return super()._close_form_checkpoint() + (self._template_working, self._template_working_token,
+                                                   self._template_working_generation)
+
+    def _feedback_source(self):
+        return super()._feedback_source() + (self._template_working,)
+
+    def _error(self, error):
+        super()._error(error)
+        if isinstance(error, NamingLibraryError) and (error.field or "").startswith("templates"):
+            self.status_label.setText(f"{error.code}: {error}")
+
     def capture_edit_snapshot(self):
+        self._remember_template_form()
         library = self.host.library
         if library is None:
             return None
@@ -228,7 +323,8 @@ class CatalogManagerDialog(TemplateManagerDialog):
         return ManagerEditSnapshot(values, self._selected_id, self._adding,
                                    self._selection_missing, self.replacement_combo.currentData(),
                                    self.name_edit.text(), self.template_edit.text(),
-                                   self.alias_editor.rules, self.cleanup_editor.rules)
+                                   self.alias_editor.rules, self.cleanup_editor.rules,
+                                   self._template_working)
 
     def _history_available(self):
         if not isValid(self) or not isValid(self.host):
@@ -339,6 +435,9 @@ class CatalogManagerDialog(TemplateManagerDialog):
                           default_template_id=snapshot.library.default_template_id,
                           artist_aliases=snapshot.library.artist_aliases,
                           title_cleanup_rules=snapshot.library.title_cleanup_rules)
+        working_ids = {entry.id for entry in snapshot.working_templates}
+        if len(working_ids) != len(snapshot.working_templates):
+            raise NamingSessionError("duplicate_template_id")
         if not snapshot.adding and snapshot.selected_id is not None:
             definition = library.resolve_template(snapshot.selected_id)
             if definition.id.startswith("builtin.") and (
@@ -353,6 +452,9 @@ class CatalogManagerDialog(TemplateManagerDialog):
                     or after.draft_generation != state.draft_generation + 1
                     or host.library != library):
                 raise NamingSessionError("form_changed")
+            self._template_working = snapshot.working_templates
+            self._template_working_token = self._current_form_token() if self._template_working else None
+            self._template_working_generation = after.draft_generation if self._template_working else None
             self._selected_id = snapshot.selected_id
             self._adding = snapshot.adding
             self._selection_missing = snapshot.selection_missing
@@ -392,33 +494,122 @@ class CatalogManagerDialog(TemplateManagerDialog):
     def redo_edit(self):
         self._step_edit_history(1)
 
+    def _add_working_template(self, name, template):
+        self._require_editable()
+        self._remember_template_form()
+        template_id = "custom." + uuid4().hex
+        if not self._template_working:
+            self._template_working_token = self._current_form_token()
+            self._template_working_generation = self.host.session.state.draft_generation
+        self._template_working += (TemplateWorkingCopy(template_id, name, template, True),)
+        self._form_generation += 1
+        self._validation_feedback = None
+        self._show_entry(template_id)
+
     def begin_add(self):
         with self._history_action():
-            super().begin_add()
+            self._run(lambda: self._add_working_template("", ""))
         self._record_edit_snapshot()
+        if self._adding:
+            self.name_edit.setFocus()
 
     def copy_selected(self):
+        def copy():
+            self._require_editable()
+            self._remember_template_form()
+            if self._selected_id is None:
+                raise NamingSessionError("missing_template")
+            names = {normalize("NFC", value.display_name).casefold() for value in self._template_list_entries()}
+            base = self.name_edit.text() or "未命名範本"
+            name, count = base + "（複本）", 2
+            while normalize("NFC", name).casefold() in names:
+                name = f"{base}（複本 {count}）"
+                count += 1
+            self._add_working_template(name, self.template_edit.text())
         with self._history_action():
-            super().copy_selected()
+            self._run(copy)
         self._record_edit_snapshot()
+        if self._adding:
+            self.name_edit.setFocus()
 
     def delete_selected(self):
+        def delete():
+            self._require_editable()
+            self._remember_template_form()
+            selected = self._selected_id
+            if selected is None or selected.startswith("builtin."):
+                raise NamingSessionError("protected_template")
+            ids = [value.id for value in self._template_list_entries()]
+            index = ids.index(selected)
+            library = self.host.library
+            if any(entry.id == selected for entry in library.templates):
+                self._check_template_basis()
+                replacement = (self.replacement_combo.currentData()
+                               if selected == library.default_template_id else None)
+                # Core checks the replacement before publishing a memory-only draft.
+                self.host.delete(selected, replacement_default_id=replacement)
+                if self._template_working:
+                    self._template_working_generation = self.host.session.state.draft_generation
+            self._template_working = tuple(entry for entry in self._template_working if entry.id != selected)
+            if not self._template_working:
+                self._template_working_token = None
+                self._template_working_generation = None
+            ids.remove(selected)
+            self._show_entry(ids[min(index, len(ids) - 1)])
+            self._form_generation += 1
+            self._validation_feedback = None
         with self._history_action():
-            super().delete_selected()
+            self._run(delete)
         self._record_edit_snapshot()
 
     def _selection_changed(self, current, previous):
-        before = self.capture_edit_snapshot()
-        unsaved_text = self.template_form_dirty
+        if self._close_accepted or self._refreshing or current is None:
+            return
+        if not self._editable():
+            self.refresh()
+            return
         with self._history_action():
-            super()._selection_changed(current, previous)
-        after = self.capture_edit_snapshot()
-        if before is not None and after is not None and self._history:
-            if unsaved_text and before != after:
-                self._record_edit_snapshot()
-            else:
-                self._history[self._history_index] = after
+            self._remember_template_form()
+            self._show_entry(current.data(Qt.ItemDataRole.UserRole))
+            self._form_generation += 1
+        if self._history and self._history_available():
+            self._history[self._history_index] = self.capture_edit_snapshot()
         self._update_history_actions()
+
+    def _apply_forms(self, *, save=False):
+        self._require_editable()
+        self._remember_template_form()
+        state, generation, host = self.host.session.state, self._form_generation, self.host
+        self._check_template_basis()
+        library = host.library
+        if self._selected_id is not None and self._selected_id.startswith("builtin."):
+            definition = library.resolve_template(self._selected_id)
+            if (self.name_edit.text(), self.template_edit.text()) != (definition.display_name, definition.template):
+                raise NamingLibraryError("protected_template", "內建範本不可修改。", field="templates")
+        if (self.rules_dirty and (self._rules_token != self._current_form_token()
+                or (library.artist_aliases, library.title_cleanup_rules) != self._rules_base)):
+            raise NamingSessionError("reload_required")
+        self._applying = True
+        try:
+            host.update_template_forms(self._template_working, artist_aliases=self.alias_editor.rules,
+                                       title_cleanup_rules=self.cleanup_editor.rules)
+            after = host.session.state
+            if (not isValid(self) or self.host is not host or not host.terminal_owner_available
+                    or generation != self._form_generation
+                    or after.draft_generation != state.draft_generation + 1
+                    or after.library is not state.library):
+                raise NamingSessionError("form_changed")
+            self._reset_template_edits()
+            self._sync_rules()
+            if self._selected_id is not None:
+                self._show_entry(self._selected_id)
+            if save:
+                host.save()
+            return True
+        finally:
+            self._applying = False
+            if isValid(self) and not self._history_suspended:
+                self.refresh()
 
     def save(self):
         self._history_merge_key = None
@@ -549,9 +740,16 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self.status_label.setToolTip(details)
 
     def _form_edited(self, *args):
+        self._remember_template_form()
         super()._form_edited(*args)
         self._render_status()
         self._update_actions()
+        entries = {entry.id: entry for entry in self._template_list_entries()} if self.host.library else {}
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            entry = entries.get(item.data(Qt.ItemDataRole.UserRole))
+            if entry is not None:
+                item.setText(self._template_list_label(entry))
         sender = self.sender()
         if sender in (self.name_edit, self.template_edit):
             key = sender
