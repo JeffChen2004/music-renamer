@@ -1,129 +1,82 @@
-# Music Renamer — Current State
+## Current Work
 
-2026-11-03。Lean Stage 3 在 `refactor/lean-workflow` 工作樹中，尚未提交。
+更新日期：2026-11-09（Asia/Taipei）。本文件是交接快照；長期規範見 `AGENTS.md`，不得以本文件取代 Source、Git 或正式契約。
 
-## 1. Purpose
+- **已確認事實：** GUI「管理命名設定」UX Slice 1–3 已完成本地提交；HEAD 為 `ae0ca124a91847e5f02881049cb677bb0037c67b`。目前沒有未提交的 GUI UX 實作。本輪僅刷新此文件，保持未提交。證據：`git log -3`、更新前後 `git status --short`。
+- **已確認事實：** 正式 GUI 使用 `MainWindow`／`CatalogHost`；Template、Artist Alias、Title Cleanup 共用唯一的 Renamer-owned Catalog。Extraction 保留獨立設定流程，B1 `--folder` 仍僅選取資料夾。證據：`docs/naming-catalog.md`、`src/music_renamer_gui/catalog.py`。
+- **目前決策：** IME 原生崩潰調查已階段性收斂，維持 **Unresolved**；沒有確認到可直接修復的最小 Production 程式點，暫不修改 Production，也不繼續增加最小結構 Probe。證據：本次對話的 Manager editor／refresh lifecycle 唯讀調查結論。
 
-Music Renamer 是可獨立使用的 metadata-aware 音樂檔案重新命名工具，包含可重用 Python Core 與選用 PySide6 GUI。從 embedded metadata 產生可檢視的 RenamePlan，在使用者核准後安全改名，並提供 same-session Undo；不修改音訊、內嵌 metadata 或封面。
+## Recent Decisions
 
-Core 不依賴 Downloader source。兩套程式透過既有 metadata 與 B1 資料夾交接契約配合。
+- **已確認事實：** 日常只使用「保存變更」；三頁修改及所有 GUI 暫存範本先完整驗證，成功後才更新一次 Session draft、派送一次 SAVE。任一表單無效時零 SAVE；只有正式結果被接受且 Controller 套用後才顯示成功。證據：`catalog.py::_apply_forms`、`template_manager.py::update_template_forms`、`docs/naming-catalog.md`。
+- **已確認事實：** Reload／Readback、明確採用、未交付結果接收仍依狀態可達；UNKNOWN＋Missing readback 不會被當成已確認未提交，也不能直接重新初始化。證據：`docs/naming-catalog.md`、`catalog.py`。
+- **已確認事實：** 三頁共用最多 50 筆設定編輯 Snapshot History；只還原 GUI／記憶體 draft，不寫 Store、不更新 Controller，不能撤銷已保存 Catalog，也不是媒體 Rename／Undo。證據：`catalog.py::capture_edit_snapshot`、`restore_edit_snapshot`、`docs/naming-catalog.md`。
+- **已確認事實：** 新增／複製範本立即出現在列表，配置穩定 ID；每個 ID 保留原始名稱、格式及暫時無效文字。導航不保存、不捨棄；內建範本保護、預設範本替代選取仍保留。證據：`catalog.py`、UX Slice 3 commit、`docs/naming-catalog.md`。
+- **已確認事實：** 繼續使用 `NamingLibrary` schema v1、`NamingLibraryStore` 與既有 Session／Runner，不另建持久化 Draft Model。Catalog 明確指定 `%APPDATA%\Music Renamer\naming-settings.json`，與舊 Shared Store 預設路徑分離；舊資料僅明確唯讀匯入。Extraction 仍由原 `ApplicationSettingsStore` schema v3 保存。證據：`docs/naming-catalog.md`。
+- **建議／界線：** CAS、UNKNOWN、pending ownership、Close 與媒體安全不因 UX 簡化而變更；細節參閱 `docs/naming-session.md`、`docs/naming-library-store.md` 與 `AGENTS.md`，此處不重複規則。部分 `docs/template-manager.md` 尚有舊表單切換敘述，現行 UX 以 `docs/naming-catalog.md` 及 Source 為準；本輪不改其他文件。
 
-## 2. Current Architecture
+## Repository Health
 
-正式資料流：
+**歷史紀錄 — Focused regression，非本輪重新執行：**
 
-```text
-MutagenMetadataReader → raw TrackMetadata
-→ MetadataNormalizer / MetadataNormalizationPipeline
-→ MetadataResolution（raw、effective、transformations）
-→ TemplateContextResolver（預設 IdentityTemplateContextResolver）
-→ TemplateContextResolution（final metadata、context、derived traces）
-→ FilenameTemplate.render_context()
-→ Windows stem sanitization → 原始 extension → collision/dependency validation
-→ RenamePlan → read-only preflight → RenameExecutor → ExecutionResult
-                                               └ successful result → UndoExecutor
-```
+| 範圍 | 已完成回報 | 證據來源／限制 |
+| --- | --- | --- |
+| UX Slice 1 | 307 focused PASS；P3 修復後 43 Catalog focused PASS | 前輪 Implementation／Review／Commit 回報；含 UNKNOWN＋Missing 狀態修正。 |
+| UX Slice 2 | 325 focused PASS、82 Catalog／MainWindow PASS、Review 18 focused PASS；50 筆上限及 49 次 Undo／Redo 往返 probe PASS | 前輪回報；各組有重疊，不加總為唯一案例數。 |
+| UX Slice 3 | Final Review 100 Catalog／MainWindow PASS；多範本保存失敗重試、銷毀後 callback probe PASS | 前輪 Review／Commit 回報；不等於完整原生 GUI／Release 穩定性驗證。 |
 
-Core 位於 `src/music_renamer_core/`，擁有 metadata interpretation、template/context semantics、planning、preflight、filesystem mutation 與 Undo safety。GUI 位於 `src/music_renamer_gui/`，只負責輸入、設定持久化、background orchestration、呈現與確認，不自行重新計算正式檔名或擷取 provenance。
+**已保存診斷證據 — 本輪只核對產物，未重新分析 Dump 或執行 GUI：**
 
-GUI 的 `ScanRequest` 包含 immutable normalization/config snapshot；worker 執行 folder discovery 與正式 RenamePlanner。Controller 以 task ID、input revision、plan/transaction ID 接受相符結果，丟棄 obsolete results。GUI 音訊 mutation boundaries 是 worker 呼叫 `RenameExecutor.execute()` 與 `UndoExecutor.undo()`。
+調查根目錄（Repository 外）：
+`D:\Codex\_acceptance\MusicRenamer-Manual-UX3-20261108\IME-Investigation-20261108`
 
-正式 GUI 由 MainWindow／Catalog Host 啟動。Catalog 保存範本、預設選擇、Alias 與 Cleanup，
-Extraction 繼續由原 ApplicationSettings schema v3 保存。詳見 [Catalog](naming-catalog.md)。
+- `OfflineDumpAnalysis/analysis-evidence.json`、`analysis-summary.md` 記錄指定 WER Dump 的 `0xC00000FD / STATUS_STACK_OVERFLOW`，有有效 exception context；完整展開約 14,797 frames、735 個 `QAbstractItemView::inputMethodEvent` frame sites。WinDbg 套件內除錯引擎顯示 Qt editor／focus 與 Windows TSF／文字服務原生重入；尚未定位 initiating defect 或特定 Python callback。
+- Qt／PySide private PDB 不足、Dump 非完整 heap；不能僅依最終模組或 bucket 推斷根因，也不能與早期 Access Violation 直接視為同一事件。
+- 三組人工 IME 證據如下；本輪核對 `result.json`／`exit.json`，原始事件已由前輪 review 確認，不重新測試：
 
-## 3. Current User Workflow
+| `MinimalQtProbe/runs/` 下目錄 | 覆蓋 | IME／退出結果 |
+| --- | --- | --- |
+| `20261108-161250-B-a2e04ead` | Editor-first：先有 QExpandingLineEdit 焦點 | VERIFIED，非空 preedit＋commit，exit 0。 |
+| `20261108-161422-C-a001fe1b` | View-first：首次 preedit 時 table focus、無 editor | VERIFIED，table → editor → commit → focus transfer，exit 0。 |
+| `20261108-165735-Cleanup-c0e3be31` | ComboBox＋文字欄，首次 preedit 為 `(0,1)`／View-first | VERIFIED，組字期間 ComboBox 未取焦點，exit 0。 |
 
-1. 選擇資料夾，或以 B1 `--folder` 帶入。啟動不自動掃描或改名。
-2. 在管理命名設定中初始化、明確匯入或保存 Catalog。標題擷取另行設定。
-3. 掃描、預覽及確認後改名。同一 session 可復原已完成的作業。
+以上只證明各次組字路徑完成、未重現崩潰；沒有證明 Qt／IME 問題已修復或排除。
 
-## 4. Stable Contracts / Invariants
+**已確認程式行為與條件式風險：**
 
-核心媒體安全規範見 [AGENTS.md](../AGENTS.md)。Catalog 的 CAS、取消與 UNKNOWN 契約見
-[Naming Session](naming-session.md) 和 [Library Store](naming-library-store.md)。
+- `template_manager.py::refresh` 在 `rules_dirty == False` 時呼叫 `_sync_rules`；`shared_rules_editor.py::set_rules` 清除並重建列，即使輸入內容沒有改變。
+- `rules_dirty` 只讀取表格 item 值；editor 存活／未提交 preedit 不一定為 dirty。同步入口沒有直接檢查 active editor 或 composition。
+- History shortcut 只依 QLineEdit 焦點避讓原生文字 Undo；View-first preedit 可保留 table 焦點。若快捷鍵實際交付 Manager 且 admission 成立，可能進入 restore／set_rules；IME 是否先消耗快捷鍵或結束組字，未驗證。
+- **尚未確認：** 上述路徑與未提交組字的實際重疊、原始崩潰參與關係，以及修正它們能否防止 Stack Overflow。不能列為已確認根因或已完成修復。證據：前輪限定 `catalog.py`、`template_manager.py`、`shared_rules_editor.py` 的 lifecycle review。
 
-## 5. Current Data Model
+**其他保留限制：**
 
-主要 Core models 是 frozen dataclasses / tuples；具體欄位以 source 為準。
+- 原生 Qt crash：**Known Issue / Unresolved**；早期 native AV 與本次 stack overflow 的關係未知。
+- NTFS hardlink／junction fixtures：歷史 **ENVIRONMENT-BLOCKED / NOT_VERIFIED**，不改標 PASS。
+- 150%／200% DPI、screen reader／Accessibility：**NOT_TESTED**。
+- Editable metadata drift：**Unresolved**；Source `0.5.0` 不表示舊 `.venv` metadata 已修復，本輪未重新盤點或修改環境。
+- 舊 wheel／安裝證據不含目前 UX HEAD，不能稱為本版 Packaging／Installer／Release 驗收。
+- 本輪只做文件及證據一致性檢查；沒有重跑 focused／完整 suite、GUI、IME、媒體 Rename／Undo。
 
-| Model | 目前用途 |
-| --- | --- |
-| `TrackMetadata` | 16 個 container-independent `str | None` fields：title、artist、album、track_number、date、youtube_id、source_url、playlist_title、playlist_index、playlist_id、source_format_id、source_codec、source_abr、source_client、source_quality、download_date。數字 tags 亦正規化為字串。 |
-| `MetadataResolution` / `MetadataTransformation` | raw / effective metadata，以及 ordered field changes（before、after、kind、rule_key）。 |
-| `TemplateFieldDefinition` / catalog | 明確 ordered catalog：16 metadata + 4 derived fields；新增 dataclass attribute 不會自動註冊 placeholder。 |
-| `DerivedTemplateFields` / `TemplateContext` | version、performer、media_type、title_artist；context 包含 metadata 與 typed derived values，不接受任意 mapping injection。 |
-| `TemplateContextResolution` / `DerivedFieldTrace` | final metadata resolution、context、ordered derived evidence；context.metadata 必須是同一 effective object，非空 derived value 需有一致 trace。 |
-| `ExtractionProposal` / `DerivedValueProposal` | pure rule 提出的 title / derived values；resolver 合併一致 proposals，衝突拒絕，不以 rule order 決定 priority。 |
-| `FileIdentitySnapshot` | device ID、file ID、size、mtime_ns；IDs 可 unavailable，並非 runtime content hash。 |
-| `RenamePlan` / `RenamePlanItem` | UUID、UTC created time、absolute paths、source identity、status、warnings/errors/issues、raw metadata、final resolution/context，以及 dependencies。`is_safe` 只表示無 ERROR，不代替 execution preflight。 |
-| `PreflightResult` / `ValidationIssue` | plan ID、checked time、structured code/message/path/item ID。 |
-| `ExecutionResult` / `RenameOperationResult` | transaction/plan IDs、times、batch outcome、每項 forward/rollback states/errors、source/temp/destination、verified final location/path、post-execution identity。 |
-| `UndoResult` / `UndoOperationResult` | undo/transaction IDs、times、outcome、每項 Undo/compensation states/errors 與 final location/path。 |
-| `NamingLibrary` / `TemplateDefinition` | immutable schema v1；revision、ordered Alias/Cleanup/custom templates、default ID；logical built-ins 不可偽造/edit/delete，Catalog 使用 default ID 保存選擇。 |
-| `SessionState` / `StoreRequest` / `StoreResult` / `Reconciliation` | immutable observations/drafts、operation UUID/path/generations、READ_ONLY/COMMITTED/NOT_COMMITTED/UNKNOWN 與待核對來源；foreign/duplicate result 不釋放其他 pending。 |
+## Git / Release State
 
-Catalog 使用 Library v1 的 default ID 保存選取。原 ApplicationSettings v3 供 Extraction
-讀寫並保留舊欄位。有效規則以 ScanRequest snapshot 交給 worker。
+- **已確認事實：** Repository：`D:\Codex\批量音檔改名工具`；branch `main`；HEAD `ae0ca124a91847e5f02881049cb677bb0037c67b`；Source version `0.5.0`（`pyproject.toml`）。
+- **更新前：** working tree clean、staging 空。**本輪更新後：** 僅 `docs/current-state.md` unstaged modified；staging 空、無 untracked 實作檔案；沒有建立新 commit。
+- **最近三個 UX commits（新到舊，`git log -3`）：**
 
-## 6. Current Feature Status
+| Slice | Commit | Subject |
+| --- | --- | --- |
+| 3 | `ae0ca124a91847e5f02881049cb677bb0037c67b` | `feat(gui): improve naming template list editing` |
+| 2 | `2f77015926b0a4ec89a48f2dcb05d60fd5a26bac` | `feat(gui): add naming settings undo redo history` |
+| 1 | `9604e7a0e02c32ef1ee195e7bed0b47e4be0f5e0` | `refactor(gui): simplify naming settings save workflow` |
 
-- **Metadata:** Mutagen OggOpus / MP4 reader；Opus tags case-insensitive、M4A UTF-8 freeform bytes 與 `trkn` representation 正規化。缺 optional metadata 可正常讀取；不做 title cleanup、artist verification、comment reconstruction 或 filename fallback。
-- **Normalization:** explicit Artist Alias（NFC comparison、single-hop，拒絕 chains/cycles）與 ordered exact prefix/suffix Title Cleanup（NFC comparison，清理成空 title 時 error），只影響 planning values。
-- **Template:** 20 registered placeholders、escaped literal braces、Unicode literals、independent non-nested `{% optional %}...{% endoptional %}`。Required `None` / `""` error；optional 任何欄位缺值省略整段。`[]` 是 literal；whitespace-only metadata 與 derived validation 的差異見 [templates.md](templates.md)。
-- **Extraction:** GUI 仍只有 explicit opt-in `Artist「Title」` 與 `Title ⧸ Artist` toggles（固定 IDs `builtin.artist_quoted_title`、`builtin.title_slash_artist`），只產生 title／title_artist。Core 額外已有 opt-in `ExactCoverSuffixRule(rule_id)`：精確 `Title (Cover)` → title＋version=`Cover`；未接入 GUI settings/defaults，不代表 slash `cover ver.` 會拆 version。其他 derived fields 可由明確 context producer 提供。
-- **Rename / Undo:** chain、swap、cycle、case-only rename；two-phase Windows no-replace moves，identity validation，best-effort rollback/compensation 與 structured outcomes。
-- **GUI / persistence:** Format Editor、Catalog Manager、獨立 Extraction Editor、provenance Preview、Copy、background Scan / preflight / Rename / Undo。Settings Save 寫 v3；v1/v2 backward-load 預設 extraction disabled，不自動 rewrite；未知 keys/future schema 整份拒絕，persistence failure 不更新 active config。
-- **Compatibility:** 真實 Downloader Opus/M4A metadata、JPEG cover、dry-run 與 copy-based Rename/Undo preservation tests；不推定另一 repository 的 adapter/UI 進度。
+- **已確認本地狀態：** 有 `v0.2.0`、`v0.3.0`、`v0.4.0`、`v0.5.0` tags；沒有 tag 指向目前 HEAD。本地未設定 remote，也沒有 remote-tracking refs。證據：`git show-ref --tags`、`git tag --points-at HEAD`、`git remote -v`、`git for-each-ref refs/remotes`。
+- **未知／待確認：** 本地資訊不能證明歷史上從未 Push 或對外發布；遠端 refs／GitHub Release 狀態未查詢，不推定已同步或已發布。此次沒有 Git 網路操作，也沒有 Stage／Commit／Push／Tag／Release。
+- Downloader 本輪只核對 working tree clean，未修改；其遠端與發布狀態不在本次範圍。
 
-## 7. Known Limitations
+## Next Likely Step
 
-- Mutation Windows-only；same-directory / same-filesystem，無 overwrite mode、recursive GUI discovery 或 selected-row execution。
-- 無 persistent Undo history/journal、restart Undo、crash recovery 或 SHA-256 runtime identity。Size/mtime/IDs 不等同內容 hash；preflight 不能保證稍後權限與 filesystem state 不變。
-- 無 AI、YouTube lookup、metadata editing、filename fallback parser、arbitrary regex / generic extraction editor。
-- 無 generic dash、slash Cover-aware/version、media-type 或 covered-by extraction；Exact Cover 只存在 Core opt-in API，不是 GUI 開關。Registered performer/media_type 仍需明確 context producer。
-- 多個一致 title-only proposals 可合併，但 `MetadataTransformation` 未完整保存全部 source rule IDs；一致 derived proposals 則保留 ordered traces。此限制已接受延後，不能假裝 provenance 完整或有 priority。
-- Slash capture `MyGO!!!!! cover ver.` 不拆 version；quoted-title capture 可將 `【Official Live Video】` 併入 title_artist，不做 canonicalization。五筆候選案例皆仍 `Needs more samples`，見 [extraction-observations.md](extraction-observations.md)。
-- Real sample tests 依賴 ignored local `test_samples/`；缺 samples 時會 skip。測試覆蓋存在不等於所有 checkout 都會實際執行這些 cases。
-- Library Store 僅 Windows fixed local NTFS/trusted private directory；拒絕不支援的 path aliases、reparse/hardlinks，不保證 network/cloud-sync、custom ACL preservation、power-loss safety 或跨文件 atomicity。
-- 無 persistent UNKNOWN history／通用 blocked-source recovery UI／filesystem watcher；部分來源失敗需 restart。Manager freshness guard 檢查已確認的 observation history，不能即時偵測尚未觀察到的外部更新。普通 Reload 不自動 discard/rebase draft；
-- **未知／待確認：** Qt6Core intermittent native crash 與 editable metadata drift 仍未解決，見 §10；GUI／安全回歸通過不等於 Release stability 或正式封裝已驗證。
-
-## 8. Current Work
-
-Lean Stage 3 移除舊 Shared／Legacy runtime、Binding writer、Adoption 與專用啟動工具。
-明確匯入仍只讀取來源。舊使用者 settings／Library／Binding 留供相容與回退。
-
-## 9. Recent Decisions
-
-單一 Catalog 管理範本與命名規則。保留原 schema 與媒體安全演算法，分開保存 Extraction。
-
-## 10. Repository Health
-
-**歷史安裝驗證：** D2-B 對 `4fcedf5` 的 clean export fresh wheel／non-editable install PASS：0.5.0 metadata、18 Core＋23 GUI modules、imports 位於外部 site-packages、`pip check` PASS。D3 對該安裝環境（Qt 6.12.0）完成 Windows plugin smoke；Recovery 的 GUI Exit 0、Controller verification PASS，使用者歷史回報 D3 完成。證據：`D:\Codex\MusicRenamer-D2-Installation-20261031-01/evidence/resume-02/final-report.json` 與 D3 Recovery evidence。**此 wheel 不含後續 UX 1–3，不能稱為目前 HEAD 的安裝驗證，也不是 EXE／Installer 驗收。** D3 的 `manual-acceptance.json` 仍標 NOT_TESTED，與使用者完成回報的紀錄漂移保留，不用磁碟／exit 證據推定全部人工項目 PASS；另一次舊 Attempt 的 Exit Unknown 也未被補寫成成功。
-
-**未知／待確認 — Native Crash：** `Qt6Core.dll 6.11.2.0`、exception `0xc0000005`，分類仍為 **Unresolved Intermittent Native Crash**。歷史 Diagnostic Slice 1 僅一次限定測試，1 passed／Exit 0，未重現且未確認 Production defect；決策 C 為暫停調查，不能視為 Fixed。證據：`D:\Codex\MusicRenamer-NativeDiagnostic-20261101-01/evidence/analysis-report.json`。
-
-**未驗證：** UX Windows 證據限目前 96 DPI／100%；150%／200% DPI、Screen reader／Accessibility 仍為 NOT_TESTED。offscreen 回歸與 Windows GUI 證據分開，不是含媒體的 Full Suite 或 Release stability 保證。
-
-**已確認差異／影響待評估 — Editable Metadata Drift：** source version 仍為 `0.5.0`；原開發 `.venv` 的 `0.2.0.dist-info`／editable `.pth` 尚未修復。歷史 Audit 亦記錄 `src` 的 `0.5.0.egg-info` 及 stale `SOURCES.txt`；UX launcher 已核對 runtime imports 指向目前 checkout，並非使用舊 Runtime。原開發 Qt 為 `6.11.2`。D2 fresh wheel 的 0.5.0 安裝成功沒有修復原環境，也未驗證含 UX 的新 wheel；仍無獨立 Windows distribution。本輪只讀核對 metadata 檔名與既有紀錄，不安裝、升級或更動版本。
-
-## 11. Git / Release State
-
-Renamer 基準為 Stage 2 commit `b99576eae3ea0fc4f779f3adca8cf8c51e303b84`。
-Stage 3 仍在工作樹中，未建立新 commit 或 release。
-
-## 12. Open Questions
-
-Native Qt crash、DPI／Accessibility 與 editable metadata drift 仍待獨立驗證或處理。
-
-## 13. Next Likely Step
-
-Stage 3 Independent Review。
-
-## 14. Authoritative References
-
-- [Catalog 與匯入](naming-catalog.md)
-- [Session、背景 IO 與取消](naming-session.md)
-- [Template Manager 表單與關閉](template-manager.md)
-- [Library schema](naming-library.md) 與 [Windows Store](naming-library-store.md)
-- [範本與欄位](templates.md)、[Downloader metadata](downloader-metadata-schema.md)
+- **建議：** 暫停沒有新證據的 IME 專項調查，不再增加結構 Probe；尚未開始任何 Production 修復。
+- **建議：** 可恢復隔離環境中的非 IME GUI 手動驗收，保留原生崩潰風險與必要停止條件；這不是本輪已執行的驗收。
+- **條件式下一步：** 若崩潰再次自然發生，先保存退出碼、精確操作時間線及新診斷證據，再決定是否另行授權正式 Manager 的最小時序觀測（refresh、set_rules、History restore 與被動 IME／focus／editor 狀態）。不要直接重複觸發崩潰或先套用推測修復。
+- **對外 Release 前：** 必須評估尚未解決的原生 GUI 崩潰風險，並分開處理本 HEAD 的安裝／原生驗收、DPI／Accessibility 與其他未驗證項；目前快照不構成 Release readiness 簽核。
