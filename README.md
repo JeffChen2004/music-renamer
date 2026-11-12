@@ -4,6 +4,21 @@ Music Renamer v0.5.0 是一套以 metadata 為基礎的音樂檔案重新命名�
 
 工具不會修改內嵌 metadata 或音訊內容。與 YouTube Audio Downloader 的 metadata 相容性 contract 記錄於 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md)；本專案不會 import 或依賴 Downloader 原始碼。
 
+## License
+
+Music Renamer 自有程式碼採用 **GNU General Public License version 3 only**，
+SPDX 識別為 **`GPL-3.0-only`**；完整條款見 [LICENSE](LICENSE)。
+在遵守條款下，允許使用、修改、商業利用及再分發。
+第三方元件保留各自原有授權、著作權與適用例外，不因納入本專案或 Frozen Bundle 而全部改採本專案授權。
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 記錄已確認資訊及仍待確認的事項，並非完整合規簽核。
+
+## Source Distribution
+
+未來 Windows binary 發行須提供對應版本的原始碼與適用分發材料；
+版本對應、Source 交付及發布前置條件見 [原始碼分發契約](docs/source-distribution.md)。
+目前 One-folder POC 是內部測試產物，不是已完成授權簽核的 Public Release，
+尚未提供正式 Public Stable ZIP。
+
 ## v0.5.0 更新摘要
 
 - 新增 optional template segments、`DerivedTemplateFields` 與 `version`、`performer`、`media_type`、`title_artist` placeholders；optional segments 也可引用 derived fields。
