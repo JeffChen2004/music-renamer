@@ -1,6 +1,6 @@
 # Third-party Notices
 
-本文件是 Licensing Slice L1 的初版授權資訊清單，沿用既有 Frozen Bundle 的實際元件盤點。
+本文件沿用 Licensing Slice L1 的授權邊界及既有 Frozen Bundle 盤點，加入 L2B 已核對的授權文本子集。
 它不是完整法律 SBOM、完整 License texts 集合或第三方合規簽核，也不表示已履行 Corresponding Source 義務。
 版本指已驗證的內部 POC，不表示本文件已納入該 Bundle，亦不保證將來使用其他版本時條款相同。
 建置版本參考 [requirements-build.txt](packaging/windows/requirements-build.txt)；實際分發內容仍須逐次對照 manifest。
@@ -8,6 +8,11 @@
 Music Renamer 自有程式碼的 `GPL-3.0-only` 聲明不取代第三方原授權、copyright、notice 或例外。
 下列「已確認」指證據已確認；「Pending verification」指尚缺的來源、通知或分發義務，不能當成已完成。
 Source 交付與發行條件見 [原始碼分發契約](docs/source-distribution.md)。
+
+本地原文、官方來源 revision、SHA-256、收錄範圍及轉換紀錄見 [第三方授權索引](LICENSES/third-party/INDEX.md)。
+`License text verified` 表示指定文本已核對，不是 Distribution compliant；
+`Partially verified` 表示僅有基礎文本，composite／nested notices 或 Source 對應仍不完整；
+`Pending verification` 表示證據不足；`Not applicable` 只用於已確認不在本 payload 的項目。
 
 ## Mutagen
 
@@ -46,6 +51,7 @@ Source 交付與發行條件見 [原始碼分發契約](docs/source-distribution
 - **Copyright／Notices：** PSF 及歷史權利人的標示見完整 Python LICENSE；本文件不截取或猜補年份，也不能用 PSF 名稱代替全部條款。
 - **Verification status：** runtime 版本與主要授權來源已確認。
 - **Outstanding obligations：** **Pending verification**：完整原始條款／歷史 notices、runtime 來源與修改、extensions 中實際內嵌元件的精確版本及各自通知。
+  本輪已獨立收錄 bzip2／libmpdec 的原文，見下方子集；這不完成 Python 全部條款／extensions／Windows runtime 權利。
 
 ## PyInstaller
 
@@ -56,6 +62,26 @@ Source 交付與發行條件見 [原始碼分發契約](docs/source-distribution
 - **Verification status：** 工具版本、bootloader exception 及上述 runtime headers 已確認。
 - **Outstanding obligations：** **Pending verification**：實際發行 runtime code 的通知／條款整理與修改狀態。bootloader exception 不免除 Mutagen、Qt 或其他第三方義務；也不表示必須因使用 PyInstaller 而將所有元件改授權。
 
+## L2B Verified License Texts／Notices
+
+以下版本由實際 POC binary 識別與對應官方來源交叉核對，未使用上游 default 代替 binary 版本。
+原始法律內容只收錄於各自文本；copyright、附帶條款與 disclaimers 均保留，索引記錄全文複製或完整區塊擷取方式。
+
+| Component／Version | 原授權／本地文件 | Copyright／Notices 與適用範圍 | Status／未完成事項 |
+| --- | --- | --- | --- |
+| libjpeg-turbo 3.2.0 | IJG AND BSD-3-Clause（依原文件適用範圍）；[LICENSE](LICENSES/third-party/libjpeg-turbo-3.2.0-LICENSE.txt)、[IJG](LICENSES/third-party/libjpeg-turbo-3.2.0-ijg-license.txt)、[COPYRIGHT](LICENSES/third-party/libjpeg-turbo-3.2.0-COPYRIGHT.txt) | 三份原文完整保留各作者／年份；[IJG executable acknowledgement](LICENSES/third-party/INDEX.md#ijg-executable-documentation-acknowledgement) 已記錄，不宣稱此第三方為自有程式碼 | **License text verified**；完整 source archive／build provenance／整體發行義務仍 **Pending verification** |
+| libpng 1.6.58 | Libpng AND libpng-2.0；[完整 LICENSE](LICENSES/third-party/libpng-1.6.58-LICENSE.txt) | 原 PNG Reference Library 及各作者 copyright／條件／disclaimer 見全文，未以摘要代替 | **License text verified**；QtGui／PDFium 等各副本的 build／Source mapping 未因此全部完成 |
+| bzip2/libbzip2 1.0.8 | bzip2-1.0.6 license 家族，保留 1.0.8 所附 [LICENSE](LICENSES/third-party/bzip2-1.0.8-LICENSE.txt) | Julian R Seward 1996–2019 及原四項條件／disclaimer；文件致謝在原條款為 appreciated，非本專案新增強制條件 | **License text verified**；僅空白正規化，差異與 hash 見索引；完整 Source／runtime provenance 交付仍 Pending |
+| libmpdec 2.5.1 | BSD-2-Clause；[完整原始授權 header](LICENSES/third-party/libmpdec-2.5.1-LICENSE.txt) | 原 Stefan Krah 2008–2020 copyright、兩項條件及 disclaimer 保留；從固定 CPython source header 擷取，非整份 source | **License text verified**；完整 Source archive／build inputs 尚未交付 |
+| PyInstaller bootloader zlib 1.3.2 | Zlib；[完整原始授權 header](LICENSES/third-party/pyinstaller-bootloader-zlib-1.3.2-LICENSE.txt) | Jean-loup Gailly／Mark Adler 1995–2026 原標示及條款保留；這是 Frozen EXE 內嵌 runtime，非僅 build-only；不受 bootloader exception 豁免 | **License text verified**；不清掉其他 Qt／Python zlib 副本義務，Source／build 材料仍未完整交付 |
+| LLVM 3.6.2 基礎條款 | NCSA 及原檔額外來源提示；[完整 LLVM LICENSE.TXT](LICENSES/third-party/LLVM-3.6.2-LICENSE.txt) | 原 University of Illinois／LLVM Team 標示、binary notice 條件及 nested source 提示完整保留；不套用新版 LLVM Apache 例外 | **Partially verified**；只確認基礎文本，Mesa composite、實際 linked subcomponents、Dinkumware 線索及權利仍 **Pending verification** |
+| PDFium 基礎來源 | 原 BSD-style／Apache-2.0 文本；[完整來源 LICENSE](LICENSES/third-party/PDFium-5170777d-LICENSE.txt) | The PDFium Authors 2014 及原檔全部條款保留；來源為 Qt third-party commit `5170777d28bee1ce92cc693a0dbf2ad01492e5cf`，不是 binary 全部 build 已被證明 | **Partially verified**；nested notices、wheel build flags／patches、完整 Source 對應仍 **Pending verification** |
+
+### Not applicable（目前 payload）
+
+沿用既有 physical／PYZ inventory，Tcl/Tk、SQLite、獨立 libssl DLL、vc_redist installer、QtWebEngine browser binary 沒有被收集。
+不因建置主機或 source tree 裡有這些名稱就列為 runtime；這也不排除 QtPdf 內嵌 PDFium 或實際 Microsoft DLL 的義務。
+
 ## Other Runtime Components — Pending verification
 
 下表沿用實際 Bundle 盤點。元件辨識／版本線索與完整法律確認是不同狀態；原 copyright／notices 不得自行補造。
@@ -65,8 +91,8 @@ Source 交付與發行條件見 [原始碼分發契約](docs/source-distribution
 | OpenSSL：`libcrypto-3-x64.dll` | PE 3.5.8.0，來自 Python runtime，`_hashlib.pyd` imports | [上游 3.5.8 LICENSE](https://github.com/openssl/openssl/blob/openssl-3.5.8/LICENSE.txt) 為 Apache-2.0；此 build 的完整原 copyright／適用 NOTICE 待確認 | **Pending verification**：exact build source／patches，攜帶原條款及適用 notices。沒有據此聲稱另有 libssl DLL。 |
 | libffi：`libffi-8.dll` | ABI 8、`_ctypes.pyd` imports；精確版本 Unknown | [上游授權](https://github.com/libffi/libffi/blob/master/LICENSE) 為 MIT-family；master 不是本 binary 的精確 notice 證明 | **Pending verification**：確切來源版本與原 copyright／permission notice。 |
 | MSVC runtime DLLs | 已查 PE 14.44.35211.0；runtime／wheel 所附，存在同名副本 | Microsoft 專有分發條款，不得改標 GPL；[官方再分發說明](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170) | **Pending verification**：精確來源、發行者權利、適用 REDIST／條款；wheel 附帶不是權利確認。 |
-| Software OpenGL：`opengl32sw.dll` | wheel RECORD 已對應；有 Mesa 11.2.2 字串，精確 composite build Unknown | Mesa／LLVM 為來源線索，完整 license expression／copyright／notices 尚未確認 | **Pending verification**：exact source／build flags／內嵌元件及通知；不可只靠字串簽核或直接移除。 |
-| Qt PDF／PDFium：`Qt6Pdf.dll`、`imageformats/qpdf.dll` | Qt 6.11.2；DLL 有 PDFium 識別字串，無獨立 pdfium.dll | [Qt PDF exact-tag 授權](https://github.com/qt/qtwebengine/blob/v6.11.2/src/pdf/qpdfdocument.h) 與內嵌第三方須分開；完整 copyright／notices 待確認 | **Pending verification**：實際 PDFium snapshot 與 nested third-party source／條款，不能以其他 patch 版本的文件代替。 |
+| Software OpenGL：`opengl32sw.dll` | wheel RECORD 已對應；Mesa 11.2.2 及 LLVM 3.6.2 識別，精確 composite build Unknown | LLVM 基礎文本見上方；整份 DLL 的 license expression／copyright／notices 尚未確認 | **Partially verified** 僅限 LLVM 基礎文本；Mesa exact source／patches／flags／其他元件及 Dinkumware 線索範圍仍 **Pending verification**，不可直接移除或宣稱合規。 |
+| Qt PDF／PDFium：`Qt6Pdf.dll`、`imageformats/qpdf.dll` | Qt 6.11.2；DLL 有 PDFium 識別字串，無獨立 pdfium.dll；已定位固定 upstream source snapshot | [Qt PDF exact-tag 授權](https://github.com/qt/qtwebengine/blob/v6.11.2/src/pdf/qpdfdocument.h) 與內嵌第三方分開；基礎 PDFium LICENSE 見上方 | **Partially verified** 僅限基礎文本；nested notices、實際 wheel build flags／patches／完整 binary–source 對應仍 **Pending verification**。 |
 | Qt image codecs／plugins | gif、icns、ico、jpeg、pdf、svg、tga、tiff、wbmp、webp；Qt wheel 6.11.2 | plugin 本身與可能內嵌 codec 條款分開；不可由檔名推定完整 license／copyright | **Pending verification**：實際靜態／動態內嵌的來源、版本、build flags、原條款及 notices。 |
 | Python extensions／壓縮與數值等內嵌元件 | `_bz2`、`_lzma`、`_decimal`、`unicodedata` 等；隨 3.12.14 runtime 收集 | 各元件可能有自己的條款；Python 主授權不是完整第三方通知 | **Pending verification**：實際 bzip2／LZMA／decimal／Unicode 等適用來源、版本、原標示及分發要求。 |
 | 其他 Qt plugins／96 個翻譯資源 | 實際 wheel RECORD／hash；動態用途及每檔條款未全部確認 | 原 Qt／第三方權利不變；完整 copyright／翻譯 notices 待確認 | **Pending verification**：逐項對照來源與條款，不因無直接 app import 就視為不需通知。 |
@@ -74,6 +100,6 @@ Source 交付與發行條件見 [原始碼分發契約](docs/source-distribution
 ## Distribution status
 
 - 完整第三方合規及 Source availability：**NOT_VERIFIED**。
-- 尚未組裝／驗證本清單對應的完整 License texts／Source 發行材料；不得把本文件當作所有通知義務的替代品。
+- L2B 已收錄有證據的 License texts／notices 子集；尚未組裝／驗證完整 License texts／Source 發行材料，不得把子集當作所有通知義務的替代品。
 - 現有 One-folder POC 為內部測試產物，不能只附上這份 L1 文件就視為可對外發行。
 - 本文件不授權替換依賴、裁剪 Bundle 或建立 Release。後續必須另行確認適用條款、補齊證據並驗收。

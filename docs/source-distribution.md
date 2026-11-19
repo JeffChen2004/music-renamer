@@ -47,6 +47,19 @@ GitHub 自動產生的 Source ZIP 必須檢查內容；不能直接宣稱它涵�
 某些元件需要額外 sources、patches、生成輸入、build／relink 或適用安裝資訊，具體範圍仍以條款與實際結合／分發方式確認。
 目前尚未驗證完整 Source 交付；本流程不代替法律確認，也不保證只要列出來源連結便已符合條件。
 
+## C1. L2B 授權文本子集與 L2C 缺口
+
+已收錄文件見 [第三方授權索引](../LICENSES/third-party/INDEX.md)：七個元件、九份原文／copyright 通知，
+包括完整複製檔、libmpdec／bootloader zlib 的完整授權註解擷取，以及有明確空白正規化紀錄的 bzip2 文本。
+索引逐檔列出來源 URL／revision、來源快照與收錄檔的 SHA-256、範圍／轉換及未完成義務；
+`License text verified` 或 `Partially verified` 都不等於 Distribution compliant。
+
+完整 Source archives、patches、build inputs／instructions、binary–source 對應與適用 relink／replacement 材料仍未交付。
+L2C 尚須處理 MSVC 發行者權利鏈、Mesa composite provenance／notices、PDFium nested dependencies／wheel build flags，
+以及 TIFF／WebP／libffi／liblzma 等未證實的實際版本；不得將上游 default 改標為 binary 已確認。
+正式發布前須核對該 payload 的實際元件、每份文本與 hash、缺失通知、可取得的完整適用 Source 材料及權利證據。
+本次文件新增不修改既有 POC Bundle，不宣稱完整法律 SBOM、所有 GPL／LGPL 義務已履行或可直接公開 Portable ZIP。
+
 ## D. Update／Rollback
 
 - 新版本以新的程式目錄部署完整 Bundle；不將不同版本的 DLL、Qt plugins 或 `_internal` 內容混搭。
@@ -67,13 +80,13 @@ GitHub 自動產生的 Source ZIP 必須檢查內容；不能直接宣稱它涵�
 - 乾淨 Windows、無 Python／checkout 的執行驗證。
 - 已知 Qt／IME 原生崩潰與其他未驗證風險的發布評估；Public Stable 需有可信修復或經驗證的控制方式及相應驗收。
 
-Licensing Slice L1 的狀態：
+授權文件狀態（L1／L2B）：
 
 | 項目 | 狀態／限制 |
 | --- | --- |
 | 自有程式碼授權 | 已選定 GPL-3.0-only；法定 copyright 標示名稱未提供，本輪不猜補。 |
 | Full third-party compliance | **NOT_VERIFIED**；見根目錄 notices 的 Pending verification。 |
-| 完整 Corresponding Source 交付 | **NOT_VERIFIED**；本輪只建立契約，未產生／驗證發行材料。 |
+| 完整 Corresponding Source 交付 | **NOT_VERIFIED**；目前只有契約與授權文本子集，未產生／驗證完整發行材料。 |
 | Frozen acceptance | 既有內部 POC 曾完成限定範圍 smoke／2A／2B，屬歷史驗證；L1 未重跑，也不擴大為完整平台簽核。 |
 | Clean Windows | **NOT_VERIFIED**。 |
 | Qt／IME Native Stack Overflow | **Unresolved**；既有正常 Probe 不代表原始崩潰已修復。 |
