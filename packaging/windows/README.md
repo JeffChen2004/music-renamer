@@ -1,7 +1,71 @@
-# Packaging Slice 1 — internal Windows onedir POC
+# Windows one-folder — internal R1 158-file configuration
 
 Not a Release or Installer. Native Qt/IME stack overflow remains **Unresolved**.
 No One-file, UPX, Qt upgrade, user-data migration, or business-logic changes.
+
+## R1 configuration and fail-closed build
+
+The current build targets the reviewed **158-file runtime layout**. It is an
+internal candidate, not a public Portable ZIP. The 171-file smoke results below
+are historical evidence; a new build must obtain its own smoke results.
+
+`bundle_policy.py` contains the exact 13 destination-path exclusions: ten
+app-local VC++ Runtime copies, `PySide6/opengl32sw.dll`,
+`PySide6/plugins/imageformats/qpdf.dll` and `PySide6/Qt6Pdf.dll` (under `_internal`
+in the final bundle). No other Qt/Quick/QML/Virtual Keyboard/codec is pruned.
+Missing, relocated, duplicate or differently cased exclusion paths stop the
+build before the filtered TOC is returned. The final file set must match all
+158 paths in `payload-reference.json`; an excluded basename anywhere also fails.
+
+The reference contains reviewed historical hashes, PE image fingerprints and
+stdlib ZIP member hashes, not bundled third-party binaries. Retained DLL/PYD
+changes are accepted only when every byte except the PE checksum and terminal
+certificate table matches; this is not signature validation. ZIP container
+changes require identical member names/content hashes. A newly assembled EXE
+and the owned package's metadata are recorded as new build outputs. Other drift
+stops for review. Historical DLLs are never copied back to hide drift.
+
+The fixed six-file package metadata layout excludes `direct_url.json` and the
+owned package's generated `dist-info/licenses/LICENSE` attachment. When present,
+that license is preserved as `evidence/project-LICENSE.txt`, also available in
+the archived source. This is an **internal runtime layout**, not a compliant
+public distribution: R2 must assemble the actual license/notices/Source payload.
+No third-party license text is removed by this metadata rule.
+
+Use a **nonexistent absolute output root** outside both checkout and build venv.
+All pinned requirements are checked before installation/build. Only the listed
+Packaging inputs and `tests/test_windows_packaging.py` may be dirty/untracked;
+staging and application source must be unchanged. HEAD is archived for the
+application wheel; current Packaging files are copied into an external snapshot
+and individually hashed. No development `.venv` or editable install is used.
+
+`evidence/exclusions.json`, `bundle-manifest.json`, `reference-comparison.json`
+and `build-provenance.json` preserve exact paths, hashes, build/source identity,
+Python, PySide6/Qt, Mutagen, PyInstaller and hooks versions. `BUILD_PASS` means
+construction/identity checks only; functional acceptance stays `NOT_VERIFIED`
+until this new payload is actually tested. Failures preserve logs and never
+overwrite an existing output root. Even a successful single build does not prove
+byte-for-byte reproducibility.
+
+Focused policy checks (using the prepared external build Python):
+
+```text
+<external-venv>\Scripts\python.exe -I -B <checkout>\tests\test_windows_packaging.py -v
+```
+
+## External VC++ Runtime prerequisite
+
+This configuration does not distribute the ten Microsoft DLL copies. A matching
+Microsoft Visual C++ x64 Runtime must already be available externally. The
+supported-host startup smoke is not proof of clean Windows or missing-Runtime
+behavior. Obtain prerequisites only from Microsoft's official page:
+https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist
+
+Do not download individual DLLs from unofficial sites. This build does not
+download/install a Runtime, change Windows or bundle its installer. Clean
+Windows / external Runtime installation recovery remain **NOT_VERIFIED**.
+Third-party licensing and Corresponding Source remain incomplete; no public
+ZIP/Installer/Release is authorized. Qt/IME stack overflow stays **Unresolved**.
 
 ## Previously verified POC results
 
@@ -42,8 +106,9 @@ bypass Execution Policy. No system PATH/Registry modifications are required.
 
 ## Source / build contract
 
-- Tracked source and staging must be unchanged; packaging-only new files can be
-  untracked. The builder archives **HEAD**, rather than building in the checkout.
+- Application source and staging must be unchanged; only the explicit R1
+  Packaging/test allowlist can differ. The builder archives **HEAD** for the
+  application and snapshots current Packaging, rather than building in checkout.
 - Build backend writes only in the external source export. One wheel is installed
   with `--no-deps --no-index`; runtime dependencies were installed from the pins.
 - Before freezing, isolated Python verifies metadata equals Source, both project

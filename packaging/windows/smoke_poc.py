@@ -1,5 +1,6 @@
 """Bounded non-IME frozen-process checks. No GUI monkeypatch or media operation."""
 import argparse
+import base64
 import ctypes as c
 from ctypes import wintypes as w
 import hashlib
@@ -8,6 +9,32 @@ import os
 from pathlib import Path
 import subprocess
 import time
+
+
+def idle_ui(handle, env):
+    """Read-only Windows UI Automation observation; no focus or Invoke action."""
+    script = '''[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]::new(HANDLE))
+$all = $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+$rows = @($all | ForEach-Object { [PSCustomObject]@{name=$_.Current.Name; enabled=$_.Current.IsEnabled; type=$_.Current.ControlType.ProgrammaticName} })
+ConvertTo-Json -Depth 3 -InputObject $rows
+'''.replace("HANDLE", str(int(handle)))
+    command = [str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"),
+               "-NoProfile", "-NonInteractive", "-EncodedCommand",
+               base64.b64encode(script.encode("utf-16-le")).decode("ascii")]
+    observation = subprocess.run(command, env=env, capture_output=True, timeout=20)
+    if observation.returncode:
+        raise RuntimeError(f"UI observation failed: {observation.stderr.decode('utf-8', errors='replace')}")
+    rows = json.loads(observation.stdout.decode("utf-8-sig"))
+    for name in ("重新命名", "復原"):
+        controls = [r for r in rows if r["name"] == name and r["type"] == "ControlType.Button"]
+        if len(controls) != 1 or controls[0]["enabled"]:
+            raise RuntimeError(f"Unexpected initial media action state: {name}")
+    if not any(r["name"] == "尚無預覽" for r in rows):
+        raise RuntimeError("Expected no-preview initial GUI state")
+    return rows
 
 
 def windows(pid):
@@ -131,6 +158,13 @@ def main():
                     if any(args.bundle.resolve() not in Path(loaded[key]).resolve().parents for key in required):
                         raise RuntimeError("Runtime DLL loaded from outside bundle")
                     result["loaded_runtime"] = {key: loaded[key] for key in sorted(required)}
+                    result["loaded_qt_and_runtime"] = {key: value for key, value in loaded.items()
+                        if key.startswith(("qt", "qwindows", "msvcp", "vcruntime", "opengl"))}
+                    if {"qpdf.dll", "qt6pdf.dll", "opengl32sw.dll"} & loaded.keys():
+                        raise RuntimeError("Excluded Qt module loaded unexpectedly")
+                    ui = idle_ui(observed[0][0], env)
+                    (directory / "initial-ui.json").write_text(json.dumps(ui, ensure_ascii=False, indent=2), encoding="utf-8")
+                    result["initial_ui"] = "PASS: no preview, Rename and Undo disabled; read-only UIA"
                     result["window"] = [dict(title=title, window_class=kind) for _, title, kind in observed]
                     user = c.WinDLL("user32", use_last_error=True)
                     user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
@@ -145,10 +179,9 @@ def main():
                     raise RuntimeError(f"Unexpected exit {code}; stop matrix, do not retry")
             except Exception as error:
                 result["error"] = str(error)
-                if process.poll() is None:
-                    process.terminate()
-                    process.wait(timeout=5)
-                result["cleanup_exit"] = process.returncode
+                result["exit_raw"] = process.poll()
+                result["still_running"] = process.poll() is None
+                result["cleanup"] = "Stopped matrix; no forced termination/restart"
                 (directory / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
                 raise
         if expected == 2:
