@@ -176,3 +176,44 @@ present, set a new isolated profile/temp, launch with an empty folder, observe
 the native window and close normally. Preserve logs/exit, and verify data paths.
 Do not use real media or IME. Public Stable release, GUI/IME stability, high DPI,
 accessibility, Rename/Undo, updates and Installer acceptance are outside Slice 1.
+
+## R2A — final-payload distribution documents (not an assembled Release)
+
+The R1 policy is committed at `11436a316cb95952734cd9c24f8e66037bf07a18`.
+The existing November 23 `build-01` artifact was built from application HEAD
+`2a7f19f254c11776259f0d93f0974960c5a5126a` plus the recorded uncommitted
+Packaging snapshot; it was not rebuilt from that later R1/P2 Commit. Its EXE
+SHA-256 is `896ea7e6ab3ccc73da27087060b4caf0ca2a6dc0e6d77dfec9ffe952c964ff7c`.
+The historical payload reference has different hashes and must not be relabeled
+as the actual new-build manifest.
+
+- [Actual retained-runtime notices](../../THIRD-PARTY-NOTICES.md)
+- [Verified text subset, exact sources/hashes and pending coverage](../../LICENSES/third-party/INDEX.md)
+- [Artifact/source/build-material mapping](../../docs/source-distribution.md#b1-r1-artifact-binding)
+- [Binary versus owned-Source release blockers](../../docs/source-distribution.md#release-blocking-checklist)
+
+The intended portable directory adds README.txt, the owned project LICENSE,
+THIRD-PARTY-NOTICES.md, applicable LICENSES texts and build-info.json to the
+complete runtime. Include the linked Source documentation (or a verified
+accessible equivalent); do not ship broken relative links. The runtime count
+remains a separate 158-file policy; release documentation increases the total
+file count and needs its own complete manifest. No ZIP/template placeholder is
+created by this documentation task.
+
+Required notices/Source still missing, unresolved legal applicability, unknown
+Source download location or incomplete build-info must block public binary
+assembly/sign-off; an empty file or PENDING placeholder is not completion.
+Exact layout and required fields are in the Source distribution contract.
+Do not put APPDATA, media, build venvs, raw local logs/dumps or private machine
+paths in the public payload. Internal provenance must be reviewed before any
+public build-info is derived from it.
+
+R2A only reuses existing inventory/TOCs and adds verified license documents.
+It does not modify runtime collection, pins, the policy, existing bundles or
+settings; it does not run Build or GUI. The existing builder intentionally
+rejects unrelated dirty documentation: review/authorize those files normally
+before any later build rather than loosening R1 guards.
+
+No public ZIP is approved. Third-party notices/Corresponding Source are
+incomplete; clean Windows/external Runtime recovery and the new R1 payload's
+full Rename/Undo are NOT_VERIFIED. Qt/IME stack overflow remains Unresolved.
