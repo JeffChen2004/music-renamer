@@ -1,28 +1,50 @@
 # Music Renamer
 
-Music Renamer v0.5.0 是一套整理音樂檔名的 Windows 桌面工具。當檔名格式不一致時，可以用歌曲的內嵌 metadata 和自訂範本產生一致的檔名。支援 Opus 與 M4A，可先預覽結果，再確認是否批次改名。
+Music Renamer is a Windows desktop application that turns inconsistent Opus and M4A filenames into names built from audio metadata and customizable templates. Scan a folder, preview the proposed changes, and confirm the batch when it looks right.
 
-- **命名規則**：在桌面 GUI 管理命名範本、藝人別名與標題清理，也可個別啟用內建標題擷取規則。
-- **改名前檢查**：預覽顯示原檔名、新檔名與問題原因。執行前重新檢查來源檔案與目標衝突，不覆寫無關檔案。
-- **同次執行可復原**：GUI 可復原目前工作階段最近一次成功的批次改名，復原前會再次驗證檔案狀態。
+- **Workflow:** Scan one folder, review the old and proposed names and any blockers, then explicitly confirm Rename. The main window can undo its most recent successful batch within the same session and folder.
+- **Naming settings:** Save reusable templates, exact-match artist aliases, and ordered title cleanup rules. Settings Undo/Redo changes edits in the naming manager. Media Undo in the main window reverses an eligible batch of file renames.
+- **Technology:** Python separates planning and filesystem operations from the PySide6/Qt desktop interface. Mutagen reads embedded metadata without changing audio or tags.
 
-專案以 Python 開發，使用 Mutagen 讀取 metadata，PySide6／Qt 提供選用的桌面 GUI。Core 負責名稱規劃、唯讀 preflight、檔案操作與 Undo，GUI 負責設定、預覽與操作確認。開發者可從[安裝、測試與執行](#安裝測試與執行)開始。
+[Run from source](#安裝測試與執行) · [Technical details](#架構與責任邊界) · [License](#license)
 
-工具不會修改內嵌 metadata 或音訊內容。與 YouTube Audio Downloader 的 metadata 相容性 contract 記錄於 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md)；本專案不會 import 或依賴 Downloader 原始碼。
+## Screenshots
+
+Captured from the current Windows Qt GUI using an isolated catalog and synthetic audio. The interface is shown in Traditional Chinese.
+
+**Scan and preview.** Review original and proposed names side by side. In this demo an artist alias and a title cleanup rule are applied to the proposed filenames.
+
+![Music Renamer showing two original and proposed filenames in a ready preview](docs/screenshots/preview.png)
+
+**Naming templates.** The manager lists built-in and custom templates and shows the selected filename format.
+
+![Naming manager with built-in templates and two custom demo templates](docs/screenshots/naming-templates.png)
+
+**Rule editing.** The Title Cleanup tab shows an ordered prefix-removal rule. Artist Aliases are edited in the adjacent tab.
+
+![Title Cleanup tab showing a synthetic prefix-removal rule](docs/screenshots/title-cleanup.png)
+
+## File safety
+
+- **Read-only preview:** Scan and planning do not move files. Preflight checks the batch for collisions and invalid inputs before the first move.
+- **File identity validation and no-overwrite:** Rename checks that sources still match the planned files. File moves refuse to overwrite an unrelated existing entry. Temporary names allow swaps, chains, and case-only renames within a folder.
+- **Bounded recovery:** Media Undo validates the whole recorded batch before moving files. Undo is session-scoped, and rollback or compensation can fail. No persistent Undo or crash recovery is provided.
+
+The repository includes tests for planning, collision handling, filesystem execution, and session Undo. This portfolio capture verified source GUI preview on two synthetic files and observed unchanged media hashes. The [packaging evidence and its limits](packaging/windows/README.md) are tracked separately.
 
 ## License
 
-Music Renamer 自有程式碼採用 **GNU General Public License version 3 only**，
-SPDX 識別為 **`GPL-3.0-only`**；完整條款見 [LICENSE](LICENSE)。
-在遵守條款下，允許使用、修改、商業利用及再分發。
-第三方元件保留各自原有授權、著作權與適用例外，不因納入本專案或 Frozen Bundle 而全部改採本專案授權。
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 記錄已確認資訊及仍待確認的事項，並非完整合規簽核。
+Music Renamer's own code is licensed under **GNU General Public License version 3 only** (`GPL-3.0-only`). See [LICENSE](LICENSE). Third-party components retain their original licenses, copyright notices, and applicable exceptions. See [Third-party Notices](THIRD-PARTY-NOTICES.md).
 
-## 發布狀態
+## Publication status
 
-目前準備的是 GPL-3.0-only 原始碼公開（Source-only Publication）。GitHub 的實際公開狀態須由專案擁有者確認；尚未提供正式核准的 Windows Binary Release。
+The source is public on GitHub. Windows binary distribution is **not approved**. The current one-folder package is an internal proof of concept. Clean Windows and external VC++ Runtime acceptance, and full Rename/Undo validation on the new R1 bundle, remain **NOT_VERIFIED**. Full binary notices and Corresponding Source delivery remain **Pending**. See the [packaging status](packaging/windows/README.md) and [source distribution plan](docs/source-distribution.md).
 
-現有 Windows One-folder Packaging POC 用於內部驗證，尚未達到 Stable Release 條件。乾淨 Windows／外部 VC++ Runtime、新 R1 Bundle 的完整 Rename／Undo，以及完整 Corresponding Source 交付仍待驗證或完成。詳見 [Windows Packaging 狀態](packaging/windows/README.md)與[原始碼分發契約](docs/source-distribution.md)。
+**Known issue:** Qt/Windows IME Stack Overflow remains **Unresolved**. A native stack overflow has terminated the GUI during Windows input-method use.
+
+## Technical reference (Traditional Chinese)
+
+工具不會修改內嵌 metadata 或音訊內容。與 YouTube Audio Downloader 的 metadata 相容性 contract 記錄於 [schema 說明](docs/downloader-metadata-schema.md)；本專案不會 import 或依賴 Downloader 原始碼。
 
 ## v0.5.0 更新摘要
 
