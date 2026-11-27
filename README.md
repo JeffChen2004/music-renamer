@@ -1,6 +1,12 @@
 # Music Renamer
 
-Music Renamer v0.5.0 是一套以 metadata 為基礎的音樂檔案重新命名工具。Core 可讀取 Opus 與 M4A 檔案的內嵌 metadata、依使用者明確設定的規則產生有效 metadata、建立安全的重新命名計畫，並在使用者核准後執行兩階段重新命名。選用的 PySide6 桌面 GUI 提供檔名格式、藝人別名、標題清理與標題擷取設定，以及資料夾掃描、provenance 預覽、Rename 和同一 session 內的 Undo。
+Music Renamer v0.5.0 是一套整理音樂檔名的 Windows 桌面工具。當檔名格式不一致時，可以用歌曲的內嵌 metadata 和自訂範本產生一致的檔名。支援 Opus 與 M4A，可先預覽結果，再確認是否批次改名。
+
+- **命名規則**：在桌面 GUI 管理命名範本、藝人別名與標題清理，也可個別啟用內建標題擷取規則。
+- **改名前檢查**：預覽顯示原檔名、新檔名與問題原因。執行前重新檢查來源檔案與目標衝突，不覆寫無關檔案。
+- **同次執行可復原**：GUI 可復原目前工作階段最近一次成功的批次改名，復原前會再次驗證檔案狀態。
+
+專案以 Python 開發，使用 Mutagen 讀取 metadata，PySide6／Qt 提供選用的桌面 GUI。Core 負責名稱規劃、唯讀 preflight、檔案操作與 Undo，GUI 負責設定、預覽與操作確認。開發者可從[安裝、測試與執行](#安裝測試與執行)開始。
 
 工具不會修改內嵌 metadata 或音訊內容。與 YouTube Audio Downloader 的 metadata 相容性 contract 記錄於 [`docs/downloader-metadata-schema.md`](docs/downloader-metadata-schema.md)；本專案不會 import 或依賴 Downloader 原始碼。
 
@@ -12,12 +18,11 @@ SPDX 識別為 **`GPL-3.0-only`**；完整條款見 [LICENSE](LICENSE)。
 第三方元件保留各自原有授權、著作權與適用例外，不因納入本專案或 Frozen Bundle 而全部改採本專案授權。
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 記錄已確認資訊及仍待確認的事項，並非完整合規簽核。
 
-## Source Distribution
+## 發布狀態
 
-未來 Windows binary 發行須提供對應版本的原始碼與適用分發材料；
-版本對應、Source 交付及發布前置條件見 [原始碼分發契約](docs/source-distribution.md)。
-目前 One-folder POC 是內部測試產物，不是已完成授權簽核的 Public Release，
-尚未提供正式 Public Stable ZIP。
+目前準備的是 GPL-3.0-only 原始碼公開（Source-only Publication）。GitHub 的實際公開狀態須由專案擁有者確認；尚未提供正式核准的 Windows Binary Release。
+
+現有 Windows One-folder Packaging POC 用於內部驗證，尚未達到 Stable Release 條件。乾淨 Windows／外部 VC++ Runtime、新 R1 Bundle 的完整 Rename／Undo，以及完整 Corresponding Source 交付仍待驗證或完成。詳見 [Windows Packaging 狀態](packaging/windows/README.md)與[原始碼分發契約](docs/source-distribution.md)。
 
 ## v0.5.0 更新摘要
 
@@ -66,6 +71,8 @@ SPDX 識別為 **`GPL-3.0-only`**；完整條款見 [LICENSE](LICENSE)。
 
 ## 安裝、測試與執行
 
+以下是在 Windows 上從原始碼執行的方式。請先安裝 Python 3.11 或更新版本，並在專案根目錄開啟 PowerShell。使用 `py` 建立環境須有 Windows Python Launcher；若只有 Python 在 PATH 上，可改用 `python -m venv .venv`。Frozen Bundle 的固定建置依賴另見 [Windows Packaging 指引](packaging/windows/README.md)。
+
 建立虛擬環境：
 
 ```powershell
@@ -84,12 +91,14 @@ py -m venv .venv
 .venv\Scripts\python -m pip install -e ".[gui]"
 ```
 
-安裝完整測試與開發 dependencies，包括 pytest、pytest-qt 與 PySide6：
+安裝測試依賴，包括 pytest、pytest-qt 與 PySide6，並執行測試：
 
 ```powershell
 .venv\Scripts\python -m pip install -e ".[test]"
 .venv\Scripts\python -m pytest
 ```
+
+需要本機真實音訊樣本的選用測試，在沒有對應樣本時會跳過。一般開發與測試不需取得這些音訊。
 
 啟動 GUI：
 
@@ -205,6 +214,7 @@ Scan 將開關保存於 immutable request snapshot，worker 不讀 GUI mutable s
 
 ## 目前限制
 
+- **Qt／Windows IME Stack Overflow（Unresolved）**：Windows 輸入法操作時曾發生原生堆疊溢位並使 GUI 結束，尚未確認修復。
 - Filesystem mutation 目前僅支援 Windows。
 - 所有 Rename 與 Undo 都限於相同資料夾、相同 filesystem。
 - 僅支援 `.opus` 與 `.m4a`。
