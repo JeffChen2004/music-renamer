@@ -1,0 +1,259 @@
+name: Windows tests
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONNOUSERSITE: '1'
+  PIP_NO_CACHE_DIR: '1'
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+  PYTEST_ADDOPTS: ''
+  PYTEST_PLUGINS: ''
+
+jobs:
+  windows-core-store:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps: &windows-test-steps
+      - name: Check out source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Create isolated test directories
+        id: isolation
+        shell: pwsh
+        run: |
+          $runnerTemp = (Resolve-Path -LiteralPath $env:RUNNER_TEMP).Path
+          $root = Join-Path $runnerTemp "music-renamer-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT-$env:GITHUB_JOB"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $paths = @{
+            APPDATA = Join-Path $root 'roaming'
+            LOCALAPPDATA = Join-Path $root 'local'
+            TEMP = Join-Path $root 'tmp'
+            CI_REPORT_DIR = Join-Path $root 'reports'
+          }
+          $paths['TMP'] = $paths['TEMP']
+          foreach ($directory in ($paths.Values | Select-Object -Unique)) {
+            New-Item -ItemType Directory -Path $directory | Out-Null
+          }
+          $paths['CI_PYTEST_TEMP'] = Join-Path $root 'pytest'
+          $paths['CI_PYTHON'] = Join-Path $root 'venv/Scripts/python.exe'
+          foreach ($entry in $paths.GetEnumerator()) {
+            Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8 -Value "$($entry.Key)=$($entry.Value)"
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value "report-dir=$($paths.CI_REPORT_DIR)"
+
+      - name: Install project and test dependencies
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $venv = Split-Path -Parent (Split-Path -Parent $env:CI_PYTHON)
+          python -I -m venv $venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:CI_PYTHON -I -m pip install '.[test]'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:CI_PYTHON -I -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:CI_PYTHON -I -c "import sys, importlib.metadata as m; print(sys.version); print({p:m.version(p) for p in ('pytest','pytest-qt','PySide6','mutagen')})"
+          exit $LASTEXITCODE
+
+      - name: Run reviewed pytest selection
+        id: pytest
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          Remove-Item Env:QT_PLUGIN_PATH,Env:QT_QPA_PLATFORM_PLUGIN_PATH,Env:QT_QPA_PLATFORMTHEME,Env:QT_IM_MODULE,Env:PYTHONPATH -ErrorAction SilentlyContinue
+          $plugins = @()
+          switch ($env:GITHUB_JOB) {
+            'windows-core-store' {
+              Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+              $files = @(
+                'tests/test_context_resolution.py'
+                'tests/test_exact_cover_extraction.py'
+                'tests/test_executor.py'
+                'tests/test_executor_failures.py'
+                'tests/test_extraction.py'
+                'tests/test_extraction_rules.py'
+                'tests/test_gui_alias_settings.py'
+                'tests/test_gui_application_settings.py'
+                'tests/test_gui_extraction_settings.py'
+                'tests/test_gui_naming_session.py'
+                'tests/test_identity.py'
+                'tests/test_inspect_metadata.py'
+                'tests/test_metadata.py'
+                'tests/test_naming_library.py'
+                'tests/test_naming_library_store.py'
+                'tests/test_normalization.py'
+                'tests/test_planner.py'
+                'tests/test_planner_extraction_integration.py'
+                'tests/test_planner_optional_integration.py'
+                'tests/test_planner_v02a.py'
+                'tests/test_preflight.py'
+                'tests/test_sanitization.py'
+                'tests/test_template_planner_integration.py'
+                'tests/test_templates.py'
+                'tests/test_title_cleanup.py'
+                'tests/test_undo.py'
+                'tests/test_undo_failures.py'
+              )
+              # These require specific filesystem capabilities in the test directory.
+              $excluded = @(
+                'tests/test_naming_library_store.py::test_hardlinks_rejected'
+                'tests/test_naming_library_store.py::test_real_parent_acl_denial_preserves_existing_settings'
+                'tests/test_naming_library_store.py::test_reparse_directory_rejected'
+                'tests/test_naming_library_store.py::test_short_path_alias_rejected_instead_of_using_second_lock'
+              )
+            }
+            'windows-qt-offscreen' {
+              $plugins = @('-p', 'pytestqt.plugin')
+              $files = @(
+                'tests/test_gui_alias_controller.py'
+                'tests/test_gui_alias_integration.py'
+                'tests/test_gui_app_settings.py'
+                'tests/test_gui_catalog.py'
+                'tests/test_gui_controller.py'
+                'tests/test_gui_discovery.py'
+                'tests/test_gui_execution_controller.py'
+                'tests/test_gui_execution_window.py'
+                'tests/test_gui_extraction_configuration.py'
+                'tests/test_gui_format_editor.py'
+                'tests/test_gui_manager_combined_forms.py'
+                'tests/test_gui_manager_rules_draft.py'
+                'tests/test_gui_naming_activation.py'
+                'tests/test_gui_naming_foundation.py'
+                'tests/test_gui_naming_store_runner.py'
+                'tests/test_gui_planner_extraction.py'
+                'tests/test_gui_preview_copy.py'
+                'tests/test_gui_provenance.py'
+                'tests/test_gui_scan_controller.py'
+                'tests/test_gui_scan_window.py'
+                'tests/test_gui_shared_rules_editor.py'
+                'tests/test_gui_startup_folder.py'
+                'tests/test_gui_table_model.py'
+                'tests/test_gui_template_manager.py'
+                'tests/test_gui_template_manager_integration.py'
+                'tests/test_gui_title_cleanup_integration.py'
+                'tests/test_gui_title_cleanup_state.py'
+                'tests/test_gui_title_cleanup_table.py'
+                'tests/test_gui_title_cleanup_worker.py'
+                'tests/test_gui_undo_controller.py'
+                'tests/test_gui_undo_scope_status.py'
+                'tests/test_gui_undo_window.py'
+                'tests/test_gui_window.py'
+                'tests/test_gui_worker_integration.py'
+                'tests/test_gui_working_format_status.py'
+              )
+              # Exclude native QPA and local audio fixtures from mixed modules.
+              $excluded = @(
+                'tests/test_gui_startup_folder.py::test_windows_launcher_and_native_gui'
+                'tests/test_gui_worker_integration.py::test_alias_snapshot_drives_worker_core_plan_and_preview'
+                'tests/test_gui_worker_integration.py::test_real_sample_copy_discovery_planner_controller_preview'
+              )
+            }
+            default { throw "No test selection for job '$env:GITHUB_JOB'." }
+          }
+
+          $selection = $files + @($excluded | ForEach-Object { "--deselect=$_" })
+          $xml = Join-Path $env:CI_REPORT_DIR 'junit.xml'
+          # Pytest returns 5 for an empty selection. Preserve that and all other failures.
+          $LASTEXITCODE = $null
+          & $env:CI_PYTHON -B -X faulthandler -m pytest -p no:cacheprovider @plugins -o faulthandler_timeout=45 -ra --basetemp $env:CI_PYTEST_TEMP --junitxml $xml @selection
+          $pytestExit = $LASTEXITCODE
+          if ($null -eq $pytestExit) {
+            throw 'Pytest command did not return a process exit code.'
+          }
+          Write-Host "Pytest exit code: $pytestExit"
+          try {
+            Set-Content -LiteralPath (Join-Path $env:CI_REPORT_DIR 'pytest-exit.txt') -Encoding utf8 -Value $pytestExit
+          } catch {
+            Write-Warning 'Could not write the pytest exit record; the original exit code is in the console.'
+          }
+          exit $pytestExit
+
+      - name: Summarize test results
+        if: ${{ always() && steps.isolation.outcome == 'success' }}
+        shell: pwsh
+        env:
+          PYTEST_STEP_OUTCOME: ${{ steps.pytest.outcome }}
+        run: |
+          $messages = @("Job: $env:GITHUB_JOB", "Pytest step: $env:PYTEST_STEP_OUTCOME")
+          $exitFile = Join-Path $env:CI_REPORT_DIR 'pytest-exit.txt'
+          try {
+            if (Test-Path -LiteralPath $exitFile -PathType Leaf) {
+              $record = Get-Content -LiteralPath $exitFile -Raw
+              $exitCode = 0L
+              # Accept both signed PowerShell exit codes and unsigned Windows status codes.
+              if (-not [long]::TryParse($record, [ref]$exitCode) -or
+                  $exitCode -lt [int]::MinValue -or $exitCode -gt [uint32]::MaxValue) {
+                throw 'Invalid pytest exit record'
+              }
+              $messages += "Pytest exit code: $exitCode"
+            } else {
+              $messages += 'Pytest exit record unavailable; inspect step outcome and console.'
+            }
+          } catch {
+            $messages += 'Pytest exit record unreadable or invalid; inspect step outcome and console.'
+          }
+
+          try {
+            $xml = Join-Path $env:CI_REPORT_DIR 'junit.xml'
+            if (Test-Path -LiteralPath $xml -PathType Leaf) {
+              [xml]$document = Get-Content -LiteralPath $xml -Raw
+              $suite = $document.DocumentElement.SelectSingleNode('testsuite')
+              if ($null -eq $suite) { throw 'Missing pytest testsuite' }
+              $total = [int]$suite.GetAttribute('tests')
+              $failed = [int]$suite.GetAttribute('failures')
+              $errors = [int]$suite.GetAttribute('errors')
+              $skipped = [int]$suite.GetAttribute('skipped')
+              $passed = $total - $failed - $errors - $skipped
+              $messages += "JUnit cases: $total; passed: $passed; failed: $failed; errors: $errors; skipped: $skipped"
+            } else {
+              $messages += 'JUnit report unavailable; inspect pytest console for setup failure or process abort.'
+            }
+          } catch {
+            $messages += 'JUnit report could not be read; inspect pytest console.'
+          }
+
+          # Keep raw JUnit and assertion output off the artifact: failures may contain fixture values.
+          $messages | Write-Output
+          try {
+            Set-Content -LiteralPath (Join-Path $env:CI_REPORT_DIR 'diagnostics.txt') -Encoding utf8 -Value $messages
+          } catch {
+            Write-Warning 'Could not write the pytest diagnostics artifact file.'
+          }
+          try {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value @('### Windows tests', '', ($messages | ForEach-Object { "- $_" }))
+          } catch {
+            Write-Warning 'Could not write the GitHub Step Summary.'
+          }
+
+      - name: Upload failure diagnostics
+        if: ${{ failure() && steps.isolation.outcome == 'success' }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: ${{ github.job }}-diagnostics
+          path: ${{ steps.isolation.outputs.report-dir }}/diagnostics.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  windows-qt-offscreen:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps: *windows-test-steps
