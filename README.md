@@ -1,5 +1,7 @@
 # Music Renamer
 
+[![Windows tests](https://github.com/JeffChen2004/music-renamer/actions/workflows/tests-windows.yml/badge.svg?branch=main)](https://github.com/JeffChen2004/music-renamer/actions/workflows/tests-windows.yml)
+
 Music Renamer is a Windows desktop application that turns inconsistent Opus and M4A filenames into names built from audio metadata and customizable templates. Scan a folder, preview the proposed changes, and confirm the batch when it looks right.
 
 - **Workflow:** Scan one folder, review the old and proposed names and any blockers, then explicitly confirm Rename. The main window can undo its most recent successful batch within the same session and folder.
@@ -31,6 +33,14 @@ Captured from the current Windows Qt GUI using an isolated catalog and synthetic
 - **Bounded recovery:** Media Undo validates the whole recorded batch before moving files. Undo is session-scoped, and rollback or compensation can fail. No persistent Undo or crash recovery is provided.
 
 The repository includes tests for planning, collision handling, filesystem execution, and session Undo. This portfolio capture verified source GUI preview on two synthetic files and observed unchanged media hashes. The [packaging evidence and its limits](packaging/windows/README.md) are tracked separately.
+
+## Windows CI
+
+GitHub Actions runs pytest with Python 3.12 on Windows runners. Core and Store tests run in one job, and Qt tests run offscreen in a separate job. Each job uses isolated app-data and temporary directories for test settings and files.
+
+The [first hosted run](https://github.com/JeffChen2004/music-renamer/actions/runs/45982352260) passed 1,052 Core and Store tests and 611 Qt Offscreen tests (1,663 total).
+
+Native Windows IME testing and Clean Windows binary acceptance remain outside CI coverage.
 
 ## License
 
