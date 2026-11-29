@@ -25,7 +25,14 @@ from PySide6.QtWidgets import (
 from music_renamer_core import RenameStatus, TransactionOutcome, UndoOutcome
 from shiboken6 import isValid
 
-from .controller import ApplicationController, BusyTask, NamingReadiness, PreflightDisposition
+from .controller import (
+    ApplicationController,
+    BusyTask,
+    NamingReadiness,
+    PreflightDisposition,
+    rename_location_warning,
+    undo_location_warning,
+)
 from .catalog import CatalogHost, CatalogManagerDialog, default_catalog_path
 from .naming_close import commit_naming_close
 from .dialogs import DialogService, QtDialogService
@@ -114,6 +121,8 @@ class MainWindow(QMainWindow):
         self.naming_status_label = QLabel()
         self.naming_status_label.setWordWrap(True)
         self.batch_message_label = QLabel()
+        self.batch_message_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.batch_message_label.setWordWrap(True)
         self.rename_button = QPushButton("重新命名")
         self.undo_button = QPushButton("復原")
         self.undo_scope_label = QLabel()
@@ -278,8 +287,15 @@ class MainWindow(QMainWindow):
             self.controller.batch_message = "標題擷取設定已儲存。"
         self.render_state()
 
+    def _window_is_open(self) -> bool:
+        return isValid(self) and not self._exit_accepted
+
     def _start_scan(self, *, preserve_message: bool = False) -> None:
-        if self._connection_configuration_locked():
+        if (
+            not self._window_is_open()
+            or self._close_in_progress
+            or self._connection_configuration_locked()
+        ):
             return
         request = self.controller.begin_scan(preserve_message=preserve_message)
         if request is None:
@@ -297,8 +313,22 @@ class MainWindow(QMainWindow):
             )
 
     def _scan_completed(self, result: ScanResult) -> None:
-        self.controller.finish_scan(result)
-        self.render_state()
+        if not self._window_is_open():
+            return
+        previous_task = self.controller.busy_task
+        accepted = self.controller.finish_scan(result)
+        # An owned but stale result can still release the scan's busy state.
+        if not self._close_in_progress and (accepted or self.controller.busy_task is not previous_task):
+            self.render_state()
+
+    def _refresh_after_operation(self, task_id: int, revision: int, naming_generation: int) -> None:
+        if (
+            self._window_is_open()
+            and self.controller.is_latest_task(task_id)
+            and self.controller.input_revision == revision
+            and self.controller.naming_generation == naming_generation
+        ):
+            self._start_scan(preserve_message=True)
 
     def _rename_requested(self) -> None:
         if self._connection_configuration_locked():
@@ -367,19 +397,22 @@ class MainWindow(QMainWindow):
     def _execution_completed(self, result: ExecutionWorkerResult) -> None:
         if not self.controller.finish_execution(result):
             return
+        refresh_context = (self.controller.input_revision, self.controller.naming_generation)
         self.render_state()
         execution = result.execution_result
-        if result.failure is not None or (
-            execution is not None
-            and execution.outcome
-            not in (TransactionOutcome.SUCCEEDED, TransactionOutcome.NO_OP)
+        if result.failure is not None or execution is None or (
+            execution.outcome is not TransactionOutcome.NO_OP
+            and (
+                execution.outcome is not TransactionOutcome.SUCCEEDED
+                or rename_location_warning(execution)
+            )
         ):
             self.dialog_service.show_execution_failure(
                 self,
                 execution,
                 result.failure,
             )
-        self._start_scan(preserve_message=True)
+        self._refresh_after_operation(result.task_id, *refresh_context)
 
     def _undo_requested(self) -> None:
         if self._connection_configuration_locked():
@@ -404,17 +437,21 @@ class MainWindow(QMainWindow):
     def _undo_completed(self, result: UndoWorkerResult) -> None:
         if not self.controller.finish_undo(result):
             return
+        refresh_context = (self.controller.input_revision, self.controller.naming_generation)
         self.render_state()
         undo = result.undo_result
-        if result.failure is not None or (
-            undo is not None and undo.outcome is not UndoOutcome.SUCCEEDED
+        if (
+            result.failure is not None
+            or undo is None
+            or undo.outcome is not UndoOutcome.SUCCEEDED
+            or undo_location_warning(undo)
         ):
             self.dialog_service.show_undo_failure(
                 self,
                 undo,
                 result.failure,
             )
-        self._start_scan(preserve_message=True)
+        self._refresh_after_operation(result.task_id, *refresh_context)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         # A failed selector SAVE can retain a draft without an open Manager.

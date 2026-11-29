@@ -6,7 +6,8 @@ from uuid import uuid4
 import pytest
 from PySide6.QtCore import Qt
 
-from music_renamer_core import ExecutionResult, TransactionOutcome, UndoOutcome, UndoResult
+from executor_helpers import sample_execution
+from music_renamer_core import UndoOutcome, UndoResult
 from music_renamer_gui.controller import ApplicationController, BusyTask
 from music_renamer_gui.main_window import MainWindow
 from music_renamer_gui.workers import UndoWorkerResult
@@ -28,8 +29,7 @@ def view(qtbot, tmp_path, monkeypatch):
 
 
 def record_success(controller):
-    now = datetime.now(timezone.utc)
-    execution = ExecutionResult(uuid4(), uuid4(), now, now, TransactionOutcome.SUCCEEDED, ())
+    execution = sample_execution(controller.selected_folder)
     controller.record_execution_result(execution)
     return execution
 
@@ -92,7 +92,7 @@ def test_busy_retains_scope_and_disables_undo(view, task):
 
 
 @pytest.mark.parametrize("outcome,message,available", [
-    (UndoOutcome.PREFLIGHT_REJECTED, "發生變更", True),
+    (UndoOutcome.PREFLIGHT_REJECTED, "復原未執行", True),
     (UndoOutcome.FAILED_RESTORED, "可以再次嘗試", True),
     (UndoOutcome.FAILED_RESTORE_INCOMPLETE, "補償不完整", False),
     (UndoOutcome.SUCCEEDED, "成功完成", False),

@@ -9,7 +9,12 @@ import pytest
 from mutagen.mp4 import MP4
 from mutagen.oggopus import OggOpus
 
+from executor_helpers import InstrumentedFileSystem
 from music_renamer_core import (
+    FinalLocation,
+    RenameExecutor,
+    RenamePhase,
+    UndoExecutor,
     MutagenMetadataReader,
     RenamePlan,
     RenamePlanItem,
@@ -58,7 +63,7 @@ def _refresh(controller: ApplicationController) -> RenamePlan:
     return result.plan
 
 
-def _execute_current_plan(controller: ApplicationController):
+def _execute_current_plan(controller: ApplicationController, *, executor=None):
     preflight_request = controller.begin_preflight()
     assert preflight_request is not None
     checked = check_plan(preflight_request)
@@ -68,7 +73,7 @@ def _execute_current_plan(controller: ApplicationController):
         preflight_request.task_id, allow_warnings=False
     )
     assert execution_request is not None
-    result = execute_plan(execution_request)
+    result = execute_plan(execution_request, executor=executor)
     assert result.failure is None
     assert result.execution_result is not None
     assert result.execution_result.outcome is TransactionOutcome.SUCCEEDED
@@ -184,7 +189,13 @@ def test_external_change_rejects_undo_and_preserves_retry_slot(
     assert worker_result.undo_result.outcome is UndoOutcome.PREFLIGHT_REJECTED
     assert controller.finish_undo(worker_result)
     assert controller.undoable_execution is execution
-    assert "已重新命名的檔案發生變更" in controller.batch_message
+    expected_reason = {
+        "modified": "已重新命名的檔案發生變更",
+        "missing": "改名後的檔案已不在原先記錄的位置",
+        "source_occupied": "原始檔名已被其他項目佔用",
+    }[interference]
+    assert "復原未執行" in controller.batch_message
+    assert expected_reason in controller.batch_message
     _refresh(controller)
     assert controller.derive_ui_state().undo_enabled
     if interference == "modified":
@@ -235,3 +246,53 @@ def test_real_sample_gui_rename_and_undo_restores_everything(
     assert MutagenMetadataReader().read(original) == expected_metadata
     assert _cover(original) == expected_cover
     assert not list(tmp_path.glob(".music-renamer-*.tmp"))
+
+
+@pytest.mark.parametrize("phase", [RenamePhase.COMMIT, RenamePhase.UNDO_RESTORE])
+def test_final_identity_observation_failure_surfaces_without_retry(tmp_path, phase):
+    class ObservationFailure(InstrumentedFileSystem):
+        def __init__(self):
+            super().__init__()
+            self.target_path = None
+            self.target_reads = 0
+
+        def rename_no_replace(self, source, destination, *, phase: RenamePhase):
+            super().rename_no_replace(source, destination, phase=phase)
+            if phase is observed_phase:
+                self.target_path = destination
+
+        def capture_identity(self, path):
+            if path == self.target_path:
+                self.target_reads += 1
+                if self.target_reads == 2:
+                    raise PermissionError("Cannot verify final location")
+            return super().capture_identity(path)
+
+    observed_phase = phase
+    filesystem = ObservationFailure()
+    path = tmp_path / "old.opus"
+    contents = b"synthetic payload"
+    path.write_bytes(contents)
+    controller = ApplicationController(undo_executor=UndoExecutor(filesystem=filesystem))
+    controller.select_folder(tmp_path)
+    controller.accept_plan(
+        _manual_plan(tmp_path, {path.name: "new.opus"}),
+        revision=controller.input_revision,
+    )
+
+    if phase is RenamePhase.COMMIT:
+        result = _execute_current_plan(controller, executor=RenameExecutor(filesystem=filesystem))
+        expected_name = "new.opus"
+        assert result.operations[0].post_execution_identity is None
+    else:
+        _execute_current_plan(controller)
+        result = _undo_latest(controller)
+        assert result.outcome is UndoOutcome.SUCCEEDED
+        expected_name = "old.opus"
+
+    assert result.operations[0].final_location is FinalLocation.UNKNOWN
+    assert "無法確認部分檔案目前的位置" in controller.batch_message
+    assert "成功" not in controller.batch_message
+    assert controller.begin_undo() is None
+    assert filesystem.counts[phase] == 1
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {expected_name: contents}

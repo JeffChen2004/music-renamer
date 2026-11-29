@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
-from datetime import datetime, timezone
-from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel
 
+from executor_helpers import successful_execution
 from music_renamer_core import (
     ArtistAliasRule,
-    ExecutionResult,
     IdentityTemplateContextResolver,
     RenamePlan,
     RenamePlanItem,
@@ -19,7 +17,6 @@ from music_renamer_core import (
     TitleCleanupRule,
     TitleCleanupRuleKind,
     TrackMetadata,
-    TransactionOutcome,
 )
 from music_renamer_gui.controller import ApplicationController, BusyTask
 from music_renamer_gui.extraction_editor import ExtractionSettingsDialog
@@ -55,9 +52,7 @@ def ready_controller(tmp_path):
         destination_path=tmp_path / "target.opus",
         metadata=None, status=RenameStatus.READY,
     ),))
-    now = datetime.now(timezone.utc)
-    execution = ExecutionResult(uuid4(), plan.plan_id, now, now,
-                                TransactionOutcome.SUCCEEDED, ())
+    execution = successful_execution(plan)
     controller.record_execution_result(execution)
     controller.accept_plan(plan, revision=controller.input_revision)
     return controller, plan, execution

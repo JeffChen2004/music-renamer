@@ -6,27 +6,15 @@ from uuid import uuid4
 
 import pytest
 
+from executor_helpers import sample_execution
 from music_renamer_core import (
     ExecutionResult,
-    RenamePlan,
-    TransactionOutcome,
     UndoOutcome,
     UndoResult,
 )
 from music_renamer_gui.controller import ApplicationController, BusyTask
 from music_renamer_gui.workers import UndoWorkerResult
 
-
-def _execution() -> ExecutionResult:
-    now = datetime.now(timezone.utc)
-    return ExecutionResult(
-        transaction_id=uuid4(),
-        plan_id=RenamePlan(()).plan_id,
-        started_at=now,
-        finished_at=now,
-        outcome=TransactionOutcome.SUCCEEDED,
-        operations=(),
-    )
 
 
 def _undo(execution: ExecutionResult, outcome: UndoOutcome) -> UndoResult:
@@ -44,7 +32,7 @@ def _undo(execution: ExecutionResult, outcome: UndoOutcome) -> UndoResult:
 def _ready_controller(tmp_path: Path):
     controller = ApplicationController()
     controller.select_folder(tmp_path)
-    execution = _execution()
+    execution = sample_execution(tmp_path)
     controller.record_execution_result(execution)
     return controller, execution
 
@@ -100,7 +88,7 @@ def test_successful_undo_clears_slot_and_repeated_undo_is_rejected(
 @pytest.mark.parametrize(
     ("outcome", "slot_preserved", "message"),
     [
-        (UndoOutcome.PREFLIGHT_REJECTED, True, "已重新命名的檔案發生變更"),
+        (UndoOutcome.PREFLIGHT_REJECTED, True, "復原未執行"),
         (UndoOutcome.FAILED_RESTORED, True, "已恢復為重新命名後的狀態"),
         (UndoOutcome.FAILED_RESTORE_INCOMPLETE, False, "復原補償不完整"),
     ],
@@ -182,3 +170,18 @@ def test_wrong_transaction_result_cannot_clear_active_undo(tmp_path: Path) -> No
     )
     assert controller.busy_task is BusyTask.UNDOING
     assert controller.undoable_execution is execution
+
+
+def test_folder_change_cannot_detach_inflight_undo(tmp_path):
+    controller, execution = _ready_controller(tmp_path)
+    request = controller.begin_undo()
+    assert request is not None
+
+    assert not controller.select_folder(tmp_path / "other")
+    result = _undo(execution, UndoOutcome.SUCCEEDED)
+    completed = UndoWorkerResult(request.task_id, request.revision, execution.transaction_id, result)
+    assert controller.finish_undo(completed)
+    assert controller.select_folder(tmp_path / "other")
+    assert not controller.finish_undo(completed)
+    assert controller.latest_undo is None
+    assert controller.begin_undo() is None

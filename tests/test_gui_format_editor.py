@@ -1,21 +1,18 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLineEdit
 
+from executor_helpers import successful_execution
 from music_renamer_core import (
-    ExecutionResult,
     SUPPORTED_TEMPLATE_FIELDS,
     RenamePlan,
     RenamePlanItem,
     RenameStatus,
     TemplateValidationIssue,
     TemplateValidationResult,
-    TransactionOutcome,
 )
 from music_renamer_gui.format_editor import OPTIONAL_CLOSING, OPTIONAL_OPENING
 from music_renamer_gui.controller import ApplicationController
@@ -377,15 +374,7 @@ def test_optional_insertion_uses_existing_invalidation_and_preserves_undo(
         )
     )
     controller.accept_plan(plan, revision=controller.input_revision)
-    now = datetime.now(timezone.utc)
-    execution = ExecutionResult(
-        uuid4(),
-        plan.plan_id,
-        now,
-        now,
-        TransactionOutcome.SUCCEEDED,
-        (),
-    )
+    execution = successful_execution(plan)
     controller.record_execution_result(execution)
     revision = controller.input_revision
     window = MainWindow(controller)
@@ -457,15 +446,7 @@ def test_bracket_insertion_uses_existing_invalidation_and_preserves_undo(
         )
     )
     controller.accept_plan(plan, revision=controller.input_revision)
-    now = datetime.now(timezone.utc)
-    execution = ExecutionResult(
-        uuid4(),
-        plan.plan_id,
-        now,
-        now,
-        TransactionOutcome.SUCCEEDED,
-        (),
-    )
+    execution = successful_execution(plan)
     controller.record_execution_result(execution)
     revision = controller.input_revision
     window = MainWindow(controller)

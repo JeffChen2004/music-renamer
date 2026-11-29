@@ -6,9 +6,10 @@ from uuid import uuid4
 
 import pytest
 
+from executor_helpers import successful_execution
 from music_renamer_core import (
-    ArtistAliasRule, ExecutionResult, PreflightResult, RenamePlan, RenamePlanItem,
-    RenameStatus, TitleCleanupRule, TitleCleanupRuleKind, TransactionOutcome,
+    ArtistAliasRule, PreflightResult, RenamePlan, RenamePlanItem,
+    RenameStatus, TitleCleanupRule, TitleCleanupRuleKind,
     UndoOutcome, UndoResult,
 )
 from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
@@ -49,10 +50,6 @@ def checked(request):
         PreflightResult(request.plan.plan_id, datetime.now(timezone.utc), ()))
 
 
-def execution(p):
-    now = datetime.now(timezone.utc)
-    return ExecutionResult(uuid4(), p.plan_id, now, now, TransactionOutcome.SUCCEEDED, ())
-
 
 def test_snapshot_committed_sources_and_immutability(tmp_path):
     s = snapshot(tmp_path, aliases=(ArtistAliasRule("Raw", "Effective"),),
@@ -75,7 +72,7 @@ def test_snapshot_committed_sources_and_immutability(tmp_path):
 def test_activation_one_revision_and_preserves_undo(tmp_path, change):
     c = ApplicationController()
     p = install(c, tmp_path)
-    e = execution(p)
+    e = successful_execution(p)
     c.record_execution_result(e)
     c.latest_preflight = checked(c.begin_preflight()).preflight_result
     c.cancel_preflight_confirmation(c._active_preflight_id)
@@ -123,7 +120,7 @@ def test_busy_activation_zero_partial_mutation(tmp_path, busy):
 def test_gate_all_formal_entrypoints_and_undo(tmp_path, state):
     c = ApplicationController()
     p = install(c, tmp_path)
-    c.record_execution_result(execution(p))
+    c.record_execution_result(successful_execution(p))
     request = c.begin_preflight()
     assert c.finish_preflight(checked(request)) is PreflightDisposition.READY
     c.set_naming_readiness(state, error="source unavailable" if state is NamingReadiness.BLOCKED else None)
@@ -156,7 +153,7 @@ def test_gate_reopen_does_not_accept_same_revision_old_result(tmp_path, task):
 def test_gate_does_not_drop_inflight_mutation_terminal(tmp_path, task):
     c = ApplicationController()
     p = install(c, tmp_path)
-    e = execution(p)
+    e = successful_execution(p)
     if task == "rename":
         pre = c.begin_preflight()
         c.finish_preflight(checked(pre))

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
+from executor_helpers import successful_execution
 from music_renamer_core import (
     ExecutionResult,
     FinalLocation,
@@ -84,19 +86,34 @@ def _operation(plan: RenamePlan, *, incomplete: bool = False) -> RenameOperation
 
 
 def _execution(plan: RenamePlan, outcome: TransactionOutcome) -> ExecutionResult:
+    if outcome is TransactionOutcome.SUCCEEDED:
+        return successful_execution(plan)
     now = datetime.now(timezone.utc)
+    item = plan.items[0]
+    if outcome is TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE:
+        operation = _operation(plan, incomplete=True)
+    else:
+        operation = replace(
+            _operation(plan),
+            forward_state={
+                TransactionOutcome.NO_OP: ForwardState.NOT_APPLICABLE,
+                TransactionOutcome.PREFLIGHT_REJECTED: ForwardState.NOT_STARTED,
+                TransactionOutcome.FAILED_ROLLED_BACK: ForwardState.FAILED,
+            }[outcome],
+            temporary_path=None,
+            destination_path=(
+                item.source_path if outcome is TransactionOutcome.NO_OP else item.destination_path
+            ),
+            final_location=FinalLocation.SOURCE,
+            final_path=item.source_path,
+        )
     return ExecutionResult(
         transaction_id=uuid4(),
         plan_id=plan.plan_id,
         started_at=now,
         finished_at=now,
         outcome=outcome,
-        operations=(
-            _operation(
-                plan,
-                incomplete=outcome is TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE,
-            ),
-        ),
+        operations=(operation,),
     )
 
 
@@ -200,7 +217,8 @@ def test_previous_undo_slot_cleared_only_when_execution_really_starts(tmp_path: 
     ("outcome", "undoable", "message"),
     [
         (TransactionOutcome.SUCCEEDED, True, "已成功重新命名 1 個檔案。"),
-        (TransactionOutcome.PREFLIGHT_REJECTED, False, "檔案系統在執行前發生變更"),
+        (TransactionOutcome.NO_OP, False, "沒有檔案需要重新命名。"),
+        (TransactionOutcome.PREFLIGHT_REJECTED, False, "重新命名未執行"),
         (TransactionOutcome.FAILED_ROLLED_BACK, False, "已盡力回復檔案"),
         (TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE, False, "回復不完整"),
     ],
@@ -259,3 +277,38 @@ def test_stale_execution_result_cannot_clear_newer_busy_state(tmp_path: Path) ->
     )
     assert controller.busy_task is BusyTask.SCANNING
     assert controller.latest_execution is None
+
+
+@pytest.mark.parametrize("missing_record", ["identity", "temporary_path", "committed_item"])
+def test_rename_result_without_undo_record_keeps_undo_disabled(tmp_path, missing_record):
+    controller, plan = _controller_with_plan(tmp_path)
+    result = successful_execution(plan)
+    operation = result.operations[0]
+
+    if missing_record == "committed_item":
+        result = replace(result, operations=())
+    else:
+        field = "post_execution_identity" if missing_record == "identity" else missing_record
+        result = replace(result, operations=(replace(operation, **{field: None}),))
+
+    controller.record_execution_result(result)
+
+    assert controller.latest_execution is result
+    assert controller.undoable_execution is None
+    assert controller.begin_undo() is None
+
+
+def test_folder_change_cannot_detach_inflight_rename(tmp_path):
+    controller, plan = _controller_with_plan(tmp_path)
+    checked = _reach_confirmation(controller)
+    request = controller.begin_execution(checked.task_id, allow_warnings=False)
+    assert request is not None
+
+    assert not controller.select_folder(tmp_path / "other")
+    result = successful_execution(plan)
+    completed = ExecutionWorkerResult(request.task_id, request.revision, plan.plan_id, result)
+    assert controller.finish_execution(completed)
+    assert controller.select_folder(tmp_path / "other")
+    assert not controller.finish_execution(completed)
+    assert controller.latest_execution is None
+    assert controller.begin_undo() is None

@@ -1,11 +1,23 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 from music_renamer_core import (
+    ExecutionResult,
+    FileIdentitySnapshot,
+    FinalLocation,
+    ForwardState,
     LocalFileSystem,
+    RenameOperationResult,
+    RenamePlan,
+    RenamePlanItem,
+    RenameStatus,
+    RollbackState,
+    TransactionOutcome,
     RenamePhase,
     RenamePlanner,
     TrackMetadata,
@@ -59,3 +71,33 @@ class InstrumentedFileSystem(LocalFileSystem):
 
 def transaction_temps(directory: Path) -> list[Path]:
     return list(directory.glob(".music-renamer-*.tmp"))
+
+
+def successful_execution(plan: RenamePlan) -> ExecutionResult:
+    """Build a confirmed one-file result for GUI policy tests without moving files."""
+    (item,) = plan.items
+    now = datetime.now(timezone.utc)
+    operation = RenameOperationResult(
+        item_id=item.item_id,
+        source_path=item.source_path,
+        temporary_path=item.source_path.with_name(".music-renamer-test.tmp"),
+        destination_path=item.destination_path,
+        forward_state=ForwardState.COMMITTED,
+        forward_error=None,
+        rollback_state=RollbackState.NOT_NEEDED,
+        rollback_error=None,
+        final_location=FinalLocation.DESTINATION,
+        final_path=item.destination_path,
+        post_execution_identity=FileIdentitySnapshot(1, 2, 3, 4),
+    )
+    return ExecutionResult(uuid4(), plan.plan_id, now, now, TransactionOutcome.SUCCEEDED, (operation,))
+
+
+def sample_execution(folder: Path) -> ExecutionResult:
+    item = RenamePlanItem(
+        source_path=folder / "old.opus",
+        destination_path=folder / "new.opus",
+        metadata=None,
+        status=RenameStatus.READY,
+    )
+    return successful_execution(RenamePlan((item,)))

@@ -1,19 +1,16 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 
+from executor_helpers import successful_execution
 from music_renamer_core import (
     ArtistAliasRule,
     ArtistAliasRuleSetError,
-    ExecutionResult,
     RenamePlan,
     RenamePlanItem,
     RenameStatus,
-    TransactionOutcome,
 )
 from music_renamer_gui.controller import ApplicationController, BusyTask
 from music_renamer_gui.workers import ScanResult
@@ -31,17 +28,6 @@ def _ready_plan(directory: Path) -> RenamePlan:
         )
     )
 
-
-def _successful_execution(plan: RenamePlan) -> ExecutionResult:
-    now = datetime.now(timezone.utc)
-    return ExecutionResult(
-        uuid4(),
-        plan.plan_id,
-        now,
-        now,
-        TransactionOutcome.SUCCEEDED,
-        (),
-    )
 
 
 def test_startup_aliases_are_immutable_controller_state() -> None:
@@ -93,7 +79,7 @@ def test_alias_change_preserves_execution_and_undo_slot(tmp_path: Path) -> None:
     controller = ApplicationController()
     controller.select_folder(tmp_path)
     plan = _ready_plan(tmp_path)
-    execution = _successful_execution(plan)
+    execution = successful_execution(plan)
     controller.record_execution_result(execution)
     undo_executor = controller.undo_executor
 

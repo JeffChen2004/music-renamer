@@ -6,12 +6,11 @@ from uuid import uuid4
 
 import pytest
 
+from executor_helpers import successful_execution
 from music_renamer_core import (
-    ExecutionResult,
     RenamePlan,
     RenamePlanItem,
     RenameStatus,
-    TransactionOutcome,
     UndoOutcome,
     UndoResult,
 )
@@ -34,17 +33,6 @@ def _ready_plan(directory: Path) -> RenamePlan:
         )
     )
 
-
-def _successful_execution(plan: RenamePlan) -> ExecutionResult:
-    now = datetime.now(timezone.utc)
-    return ExecutionResult(
-        transaction_id=uuid4(),
-        plan_id=plan.plan_id,
-        started_at=now,
-        finished_at=now,
-        outcome=TransactionOutcome.SUCCEEDED,
-        operations=(),
-    )
 
 
 def test_initial_state() -> None:
@@ -163,7 +151,7 @@ def test_template_change_preserves_undoable_execution(tmp_path: Path) -> None:
     controller = ApplicationController()
     controller.select_folder(tmp_path)
     plan = _ready_plan(tmp_path)
-    execution = _successful_execution(plan)
+    execution = successful_execution(plan)
     controller.record_execution_result(execution)
 
     controller.set_template_text("{unknown}")
@@ -176,7 +164,7 @@ def test_folder_change_clears_undo_availability(tmp_path: Path) -> None:
     controller = ApplicationController()
     controller.select_folder(tmp_path / "first")
     plan = _ready_plan(tmp_path / "first")
-    execution = _successful_execution(plan)
+    execution = successful_execution(plan)
     controller.record_execution_result(execution)
 
     controller.select_folder(tmp_path / "second")
@@ -188,7 +176,7 @@ def test_folder_change_clears_undo_availability(tmp_path: Path) -> None:
 def test_successful_undo_disables_undo(tmp_path: Path) -> None:
     controller = ApplicationController()
     controller.select_folder(tmp_path)
-    execution = _successful_execution(_ready_plan(tmp_path))
+    execution = successful_execution(_ready_plan(tmp_path))
     controller.record_execution_result(execution)
     now = datetime.now(timezone.utc)
 
@@ -223,7 +211,7 @@ def test_busy_state_disables_controls(tmp_path: Path, task: BusyTask) -> None:
     controller.select_folder(tmp_path)
     plan = _ready_plan(tmp_path)
     controller.accept_plan(plan, revision=controller.input_revision)
-    controller.record_execution_result(_successful_execution(plan))
+    controller.record_execution_result(successful_execution(plan))
 
     controller.set_busy_task(task)
     state = controller.derive_ui_state()

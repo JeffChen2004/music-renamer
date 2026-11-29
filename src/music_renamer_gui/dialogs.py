@@ -9,13 +9,21 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 from music_renamer_core import (
     ExecutionResult,
     FinalLocation,
+    ForwardState,
     RenamePlan,
     RenameStatus,
+    TransactionOutcome,
     UndoOutcome,
     UndoResult,
 )
 
-from .controller import BusyTask, validation_issue_text, warning_text
+from .controller import (
+    BusyTask,
+    rename_result_text,
+    undo_result_text,
+    validation_issue_text,
+    warning_text,
+)
 from .workers import PreflightWorkerResult, WorkerFailure
 
 
@@ -24,6 +32,7 @@ _FINAL_LOCATION_TEXT = {
     "destination": "目標位置",
     "temporary": "暫存位置",
     "unknown": "未知位置",
+    "missing": "在已知路徑找不到",
 }
 
 
@@ -69,7 +78,10 @@ def execution_failure_details(result: ExecutionResult) -> str:
             for error in (operation.forward_error, operation.rollback_error)
             if error is not None
         ]
-        if operation.final_location is FinalLocation.SOURCE and not errors:
+        if operation.final_location is FinalLocation.SOURCE and not errors and (
+            result.outcome is not TransactionOutcome.SUCCEEDED
+            or operation.forward_state is ForwardState.NOT_APPLICABLE
+        ):
             continue
         line = (
             f"來源：{operation.source_path}\n"
@@ -163,7 +175,7 @@ class QtDialogService:
         box = QMessageBox(parent)
         box.setWindowTitle("重新命名檢查失敗")
         box.setIcon(QMessageBox.Icon.Warning)
-        box.setText("重新命名計畫已不再適合安全執行。")
+        box.setText("重新命名未執行，執行前檢查未通過。")
         if result.failure is not None:
             box.setInformativeText(result.failure.message)
         elif result.preflight_result is not None:
@@ -189,20 +201,17 @@ class QtDialogService:
         box.setWindowTitle("重新命名結果")
         box.setIcon(QMessageBox.Icon.Critical)
         if worker_failure is not None:
-            box.setText("重新命名發生未預期錯誤。")
+            box.setText("重新命名發生未預期錯誤，請手動檢查檔案。")
             box.setInformativeText(worker_failure.message)
         elif result is not None:
-            messages = {
-                "succeeded": "重新命名已成功完成。",
-                "preflight_rejected": "執行前檢查未通過。",
-                "failed_rolled_back": "重新命名失敗，但已盡力回復檔案。",
-                "failed_rollback_incomplete": "重新命名失敗且回復不完整。",
-                "no_op": "沒有檔案需要重新命名。",
-            }
-            box.setText(messages.get(result.outcome.value, result.outcome.value))
+            if result.outcome is TransactionOutcome.SUCCEEDED:
+                box.setIcon(QMessageBox.Icon.Warning)
+            box.setText(rename_result_text(result))
             details = execution_failure_details(result)
             if details:
                 box.setDetailedText(details)
+        else:
+            box.setText("未取得重新命名結果，請手動檢查檔案。")
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
         box.button(QMessageBox.StandardButton.Ok).setText("確定")
         box.exec()
@@ -229,22 +238,14 @@ class QtDialogService:
             box.setText("復原發生未預期錯誤，請手動檢查檔案。")
             box.setInformativeText(worker_failure.message)
         elif result is not None:
-            messages = {
-                UndoOutcome.PREFLIGHT_REJECTED: (
-                    "一個或多個已重新命名的檔案發生變更，無法繼續復原。"
-                ),
-                UndoOutcome.FAILED_RESTORED: (
-                    "復原失敗，但已恢復為重新命名後的狀態。"
-                ),
-                UndoOutcome.FAILED_RESTORE_INCOMPLETE: (
-                    "復原失敗且復原補償不完整，請手動檢查檔案。"
-                ),
-                UndoOutcome.SUCCEEDED: "復原已成功完成。",
-            }
-            box.setText(messages[result.outcome])
+            if result.outcome is UndoOutcome.SUCCEEDED:
+                box.setIcon(QMessageBox.Icon.Warning)
+            box.setText(undo_result_text(result))
             details = undo_failure_details(result)
             if details:
                 box.setDetailedText(details)
+        else:
+            box.setText("未取得復原結果，請手動檢查檔案。")
         box.setStandardButtons(QMessageBox.StandardButton.Ok)
         box.button(QMessageBox.StandardButton.Ok).setText("確定")
         box.exec()

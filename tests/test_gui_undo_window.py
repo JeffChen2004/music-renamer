@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -8,13 +9,13 @@ from uuid import uuid4
 import pytest
 from PySide6.QtCore import Qt
 
+from executor_helpers import sample_execution
 from music_renamer_core import (
     CompensationState,
     ExecutionResult,
     FinalLocation,
     OperationError,
     RenamePlan,
-    TransactionOutcome,
     UndoOperationResult,
     UndoOutcome,
     UndoResult,
@@ -24,7 +25,7 @@ from music_renamer_core import (
 from music_renamer_gui.controller import ApplicationController, BusyTask
 from music_renamer_gui.dialogs import undo_failure_details
 from music_renamer_gui.main_window import MainWindow
-from music_renamer_gui.workers import ScanResult, UndoWorkerResult
+from music_renamer_gui.workers import ScanFailure, ScanResult, UndoWorkerResult
 
 
 class FakeOperationRunner:
@@ -92,12 +93,6 @@ class FakeDialogs:
         self.undo_failures.append((result, worker_failure))
 
 
-def _execution() -> ExecutionResult:
-    now = datetime.now(timezone.utc)
-    return ExecutionResult(
-        uuid4(), uuid4(), now, now, TransactionOutcome.SUCCEEDED, ()
-    )
-
 
 def _undo(execution: ExecutionResult, outcome: UndoOutcome) -> UndoResult:
     now = datetime.now(timezone.utc)
@@ -107,15 +102,29 @@ def _undo(execution: ExecutionResult, outcome: UndoOutcome) -> UndoResult:
             "Successful destination was modified or replaced",
         ),
     ) if outcome is UndoOutcome.PREFLIGHT_REJECTED else ()
-    return UndoResult(
-        uuid4(), execution.transaction_id, now, now, outcome, (), issues
+    renamed = execution.operations[0]
+    location = (
+        FinalLocation.SOURCE if outcome is UndoOutcome.SUCCEEDED else FinalLocation.DESTINATION
     )
+    operation = UndoOperationResult(
+        item_id=renamed.item_id,
+        destination_path=renamed.destination_path,
+        temporary_path=None,
+        source_path=renamed.source_path,
+        undo_state=UndoState.RESTORED if outcome is UndoOutcome.SUCCEEDED else UndoState.NOT_STARTED,
+        undo_error=None,
+        compensation_state=CompensationState.NOT_NEEDED,
+        compensation_errors=(),
+        final_location=location,
+        final_path=renamed.source_path if location is FinalLocation.SOURCE else renamed.destination_path,
+    )
+    return UndoResult(uuid4(), execution.transaction_id, now, now, outcome, (operation,), issues)
 
 
 def _window(qtbot, tmp_path: Path):
     controller = ApplicationController()
     controller.select_folder(tmp_path)
-    execution = _execution()
+    execution = sample_execution(tmp_path)
     controller.record_execution_result(execution)
     operations = FakeOperationRunner()
     scans = FakeScanRunner()
@@ -160,7 +169,9 @@ def test_successful_undo_clears_button_and_refreshes_preview(qtbot, tmp_path: Pa
     assert controller.busy_task is BusyTask.SCANNING
     assert len(scans.requests) == 1
     assert "復原已成功完成" in window.batch_message_label.text()
+    terminal_message = controller.batch_message
     scans.finish_empty()
+    assert window.batch_message_label.text() == terminal_message
     assert not window.undo_button.isEnabled()
     qtbot.mouseClick(window.undo_button, Qt.MouseButton.LeftButton)
     assert len(operations.undo_requests) == 1
@@ -169,7 +180,7 @@ def test_successful_undo_clears_button_and_refreshes_preview(qtbot, tmp_path: Pa
 @pytest.mark.parametrize(
     ("outcome", "slot_preserved", "message"),
     [
-        (UndoOutcome.PREFLIGHT_REJECTED, True, "已重新命名的檔案發生變更"),
+        (UndoOutcome.PREFLIGHT_REJECTED, True, "復原未執行，執行前檢查未通過：已重新命名的檔案發生變更"),
         (UndoOutcome.FAILED_RESTORED, True, "已恢復為重新命名後的狀態"),
         (UndoOutcome.FAILED_RESTORE_INCOMPLETE, False, "復原補償不完整"),
     ],
@@ -197,7 +208,7 @@ def test_undo_failure_dialog_slot_and_refresh_mapping(
 def test_incomplete_undo_details_include_errors_and_unknown_location(
     tmp_path: Path,
 ) -> None:
-    execution = _execution()
+    execution = sample_execution(tmp_path)
     error = OperationError("undo_failed", "Could not restore original", path=tmp_path)
     compensation = OperationError(
         "compensation_failed", "Could not restore renamed state", path=tmp_path
@@ -231,3 +242,54 @@ def test_incomplete_undo_details_include_errors_and_unknown_location(
     assert "未知 — 請手動檢查" in details
     assert "復原錯誤：Could not restore original" in details
     assert "補償操作錯誤：Could not restore renamed state" in details
+
+
+@pytest.mark.parametrize(
+    ("outcome", "location", "expected"),
+    [
+        (UndoOutcome.SUCCEEDED, FinalLocation.UNKNOWN, "無法確認"),
+        (UndoOutcome.SUCCEEDED, FinalLocation.MISSING, "在已知路徑找不到"),
+        (UndoOutcome.FAILED_RESTORED, FinalLocation.UNKNOWN, "已嘗試恢復"),
+        (UndoOutcome.FAILED_RESTORE_INCOMPLETE, FinalLocation.UNKNOWN, "復原補償不完整"),
+    ],
+)
+def test_undo_with_unconfirmed_final_location(qtbot, tmp_path, outcome, location, expected):
+    window, controller, execution, operations, scans, dialogs = _window(qtbot, tmp_path)
+    window.undo_button.click()
+    result = _undo(execution, outcome)
+    operation = replace(result.operations[0], final_location=location, final_path=None)
+    result = replace(result, operations=(operation,))
+
+    operations.finish(result)
+    scans.finish_empty()
+
+    assert controller.latest_undo is result
+    assert expected in window.batch_message_label.text()
+    assert "成功完成" not in window.batch_message_label.text()
+    assert "再次嘗試" not in window.batch_message_label.text()
+    assert not window.undo_button.isEnabled()
+    assert dialogs.undo_failures == [(result, None)]
+    assert len(operations.undo_requests) == len(scans.requests) == 1
+
+
+def test_undo_refresh_failure_preserves_terminal_result(qtbot, tmp_path):
+    window, controller, execution, operations, scans, dialogs = _window(qtbot, tmp_path)
+    window.undo_button.click()
+    result = _undo(execution, UndoOutcome.SUCCEEDED)
+    operations.finish(result)
+    terminal_message = controller.batch_message
+    request = scans.requests[-1]
+
+    scans.callbacks[-1](ScanResult(
+        request.task_id, request.revision, failure=ScanFailure("OSError", "access denied")
+    ))
+
+    assert controller.latest_undo is result
+    assert window.batch_message_label.text().startswith(terminal_message + "\n")
+    assert "自動重新整理預覽失敗" in window.batch_message_label.text()
+    assert "不是最新檔案狀態" in window.batch_message_label.text()
+    assert window.preview_model.rowCount() == 0
+    assert not window.rename_button.isEnabled()
+    assert not window.undo_button.isEnabled()
+    assert len(operations.undo_requests) == len(scans.requests) == 1
+    assert not dialogs.undo_failures

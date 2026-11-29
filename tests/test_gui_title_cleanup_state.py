@@ -1,21 +1,18 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
 
 import pytest
 
+from executor_helpers import successful_execution
 from music_renamer_core import (
     ArtistAliasRule,
-    ExecutionResult,
     RenamePlan,
     RenamePlanItem,
     RenameStatus,
     TitleCleanupRule,
     TitleCleanupRuleKind,
     TitleCleanupRuleSetError,
-    TransactionOutcome,
 )
 from music_renamer_gui.controller import ApplicationController, BusyTask
 from music_renamer_gui.settings import (
@@ -46,17 +43,6 @@ def ready_plan(directory: Path) -> RenamePlan:
         )
     )
 
-
-def successful_execution(plan: RenamePlan) -> ExecutionResult:
-    now = datetime.now(timezone.utc)
-    return ExecutionResult(
-        uuid4(),
-        plan.plan_id,
-        now,
-        now,
-        TransactionOutcome.SUCCEEDED,
-        (),
-    )
 
 
 def test_application_settings_initialize_both_controller_rule_sets() -> None:

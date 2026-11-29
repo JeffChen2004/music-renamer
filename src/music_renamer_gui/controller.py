@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -15,6 +16,7 @@ from music_renamer_core import (
     ArtistAliasRule,
     ArtistAliasRuleSetError,
     ExecutionResult,
+    FinalLocation,
     ForwardState,
     PreflightResult,
     RenamePlan,
@@ -26,11 +28,13 @@ from music_renamer_core import (
     UndoExecutor,
     UndoOutcome,
     UndoResult,
+    UndoState,
     ValidationIssue,
     validate_artist_alias_rules,
     validate_filename_template,
     validate_title_cleanup_rules,
 )
+from music_renamer_core.pathing import exact_path_key
 
 if TYPE_CHECKING:
     from .settings import ApplicationSettings
@@ -75,6 +79,9 @@ VALIDATION_ISSUE_MESSAGES = {
     "destination_parent_link": "目標資料夾不可為符號連結或 reparse point",
     "destination_parent_not_directory": "目標父路徑不是資料夾",
     "cross_filesystem_rename": "不支援跨檔案系統重新命名",
+    "undo_destination_missing": "改名後的檔案已不在原先記錄的位置",
+    "undo_destination_identity_changed": "已重新命名的檔案發生變更",
+    "undo_source_occupied": "原始檔名已被其他項目佔用",
 }
 
 WARNING_MESSAGES = {
@@ -93,6 +100,108 @@ ARTIST_ALIAS_ISSUE_MESSAGES = {
 
 def validation_issue_text(issue: ValidationIssue) -> str:
     return VALIDATION_ISSUE_MESSAGES.get(issue.code, issue.message)
+
+
+def _location_warning(
+    observations: Iterable[tuple[FinalLocation, FinalLocation | None]],
+) -> str:
+    observations = tuple(observations)
+    notices = []
+    if any(actual is FinalLocation.UNKNOWN for actual, _ in observations):
+        notices.append("無法確認部分檔案目前的位置")
+    if any(actual is FinalLocation.MISSING for actual, _ in observations):
+        notices.append("在已知路徑找不到部分檔案")
+    if any(
+        expected is not None
+        and actual not in (expected, FinalLocation.UNKNOWN, FinalLocation.MISSING)
+        for actual, expected in observations
+    ):
+        notices.append("部分檔案的位置與預期不符")
+    return "；".join(notices) + "。請先檢查檔案狀態。" if notices else ""
+
+
+def rename_location_warning(result: ExecutionResult) -> str:
+    expected = {
+        TransactionOutcome.SUCCEEDED: FinalLocation.DESTINATION,
+        TransactionOutcome.FAILED_ROLLED_BACK: FinalLocation.SOURCE,
+    }.get(result.outcome)
+    return _location_warning(
+        (
+            operation.final_location,
+            FinalLocation.SOURCE
+            if operation.forward_state is ForwardState.NOT_APPLICABLE
+            else expected,
+        )
+        for operation in result.operations
+    )
+
+
+def undo_location_warning(result: UndoResult) -> str:
+    expected = {
+        UndoOutcome.SUCCEEDED: FinalLocation.SOURCE,
+        UndoOutcome.FAILED_RESTORED: FinalLocation.DESTINATION,
+    }.get(result.outcome)
+    return _location_warning(
+        (
+            operation.final_location,
+            FinalLocation.SOURCE if operation.undo_state is UndoState.NOT_APPLICABLE else expected,
+        )
+        for operation in result.operations
+    )
+
+
+def _rejection_text(action: str, issues: tuple[ValidationIssue, ...]) -> str:
+    reason = f"：{validation_issue_text(issues[0])}" if issues else ""
+    return f"{action}未執行，執行前檢查未通過{reason}。"
+
+
+def rename_result_text(result: ExecutionResult) -> str:
+    if result.outcome is TransactionOutcome.NO_OP:
+        return "沒有檔案需要重新命名。"
+    if result.outcome is TransactionOutcome.PREFLIGHT_REJECTED:
+        return _rejection_text("重新命名", result.preflight_issues)
+
+    warning = rename_location_warning(result)
+    if result.outcome is TransactionOutcome.SUCCEEDED:
+        if warning:
+            return "重新命名操作已結束，" + warning
+        committed = sum(op.forward_state is ForwardState.COMMITTED for op in result.operations)
+        return f"已成功重新命名 {committed} 個檔案。"
+    if result.outcome is TransactionOutcome.FAILED_ROLLED_BACK:
+        return "重新命名失敗；已盡力回復檔案。" + warning
+    return "重新命名失敗且回復不完整，請檢查檔案位置。" + warning
+
+
+def undo_result_text(result: UndoResult) -> str:
+    if result.outcome is UndoOutcome.PREFLIGHT_REJECTED:
+        return _rejection_text("復原", result.preflight_issues)
+
+    warning = undo_location_warning(result)
+    if result.outcome is UndoOutcome.SUCCEEDED:
+        return "復原操作已結束，" + warning if warning else "復原已成功完成。"
+    if result.outcome is UndoOutcome.FAILED_RESTORED:
+        if warning:
+            return "復原失敗，已嘗試恢復為重新命名後的狀態。" + warning
+        return "復原失敗，但已恢復為重新命名後的狀態；您可以再次嘗試復原。"
+    return "復原失敗且復原補償不完整，請手動檢查檔案。" + warning
+
+
+def _has_undo_record(result: ExecutionResult) -> bool:
+    """Check recorded prerequisites. Core still admits Undo against the live filesystem."""
+    if result.outcome is not TransactionOutcome.SUCCEEDED or rename_location_warning(result):
+        return False
+    committed = [op for op in result.operations if op.forward_state is ForwardState.COMMITTED]
+    return bool(committed) and all(
+        op.temporary_path is not None
+        and op.destination_path is not None
+        and op.final_path is not None
+        and exact_path_key(op.final_path) == exact_path_key(op.destination_path)
+        and op.post_execution_identity is not None
+        for op in committed
+    ) and all(
+        op.forward_state in (ForwardState.COMMITTED, ForwardState.NOT_APPLICABLE)
+        for op in result.operations
+    )
 
 
 def warning_text(message: str) -> str:
@@ -272,6 +381,8 @@ class ApplicationController:
         return changed
 
     def select_folder(self, folder: str | Path) -> bool:
+        if self.busy_task in (BusyTask.RENAMING, BusyTask.UNDOING):
+            return False
         selected = Path(os.path.abspath(os.fspath(folder)))
         if selected == self.selected_folder:
             return False
@@ -341,6 +452,10 @@ class ApplicationController:
     def set_busy_task(self, task: BusyTask) -> None:
         self.busy_task = task
 
+    def is_latest_task(self, task_id: int) -> bool:
+        """Check whether a newer scan or operation has started, even if it has finished."""
+        return task_id == self._next_task_id
+
     def begin_scan(self, *, preserve_message: bool = False) -> ScanRequest | None:
         """Capture one immutable scan request; never start a second concurrent scan."""
 
@@ -388,14 +503,18 @@ class ApplicationController:
         if (result.revision != self.input_revision or not self.naming_ready
                 or generation != self.naming_generation):
             return False
-        if result.failure is not None:
+        if result.failure is not None or result.plan is None:
             self._invalidate_plan()
-            if not preserve_message:
-                self.batch_message = f"掃描失敗：{result.failure.message}"
-            return True
-        if result.plan is None:
-            self._invalidate_plan()
-            self.batch_message = "掃描失敗：未產生重新命名計畫。"
+            reason = (
+                result.failure.message if result.failure is not None else "未產生重新命名計畫。"
+            )
+            if preserve_message:
+                self.batch_message = (
+                    f"{previous_message}\n自動重新整理預覽失敗：{reason}\n"
+                    "預覽不是最新檔案狀態，請手動重新整理。"
+                )
+            else:
+                self.batch_message = f"掃描失敗：{reason}"
             return True
         self.accept_plan(result.plan, revision=result.revision, naming_generation=generation)
         if preserve_message:
@@ -460,7 +579,7 @@ class ApplicationController:
             self.busy_task = BusyTask.NONE
             self.latest_preflight = None
             self._invalidate_for_refresh()
-            self.batch_message = f"執行前檢查失敗：{message}"
+            self.batch_message = f"重新命名未執行，執行前檢查失敗：{message}"
             return PreflightDisposition.FAILED
         self.latest_preflight = result.preflight_result
         if not result.preflight_result.is_valid:
@@ -468,7 +587,7 @@ class ApplicationController:
             self._active_preflight_id = None
             self.busy_task = BusyTask.NONE
             self._invalidate_for_refresh()
-            self.batch_message = f"執行前檢查未通過：{validation_issue_text(issue)}"
+            self.batch_message = _rejection_text("重新命名", (issue,))
             return PreflightDisposition.REJECTED
         self.batch_message = "執行前檢查已通過，等待確認。"
         return PreflightDisposition.READY
@@ -553,32 +672,11 @@ class ApplicationController:
             self.latest_execution = None
             self.undoable_execution = None
             self._invalidate_for_refresh()
-            self.batch_message = f"重新命名發生未預期錯誤：{message}"
+            self.batch_message = f"重新命名發生未預期錯誤：{message}。請手動檢查檔案。"
             return True
 
-        self.latest_execution = execution
-        self.undoable_execution = (
-            execution
-            if execution.outcome is TransactionOutcome.SUCCEEDED
-            else None
-        )
-        committed = sum(
-            operation.forward_state is ForwardState.COMMITTED
-            for operation in execution.operations
-        )
-        self.batch_message = {
-            TransactionOutcome.SUCCEEDED: f"已成功重新命名 {committed} 個檔案。",
-            TransactionOutcome.PREFLIGHT_REJECTED: (
-                "檔案系統在執行前發生變更，已停止重新命名。"
-            ),
-            TransactionOutcome.FAILED_ROLLED_BACK: (
-                "重新命名失敗；已盡力回復檔案。"
-            ),
-            TransactionOutcome.FAILED_ROLLBACK_INCOMPLETE: (
-                "重新命名失敗且回復不完整，請檢查檔案位置。"
-            ),
-            TransactionOutcome.NO_OP: "沒有檔案需要重新命名。",
-        }[execution.outcome]
+        self.record_execution_result(execution)
+        self.batch_message = rename_result_text(execution)
         self._invalidate_for_refresh()
         return True
 
@@ -630,23 +728,8 @@ class ApplicationController:
             self._invalidate_for_refresh()
             return True
 
-        self.latest_undo = undo
-        if undo.outcome is UndoOutcome.SUCCEEDED:
-            self.undoable_execution = None
-            self.batch_message = "復原已成功完成。"
-        elif undo.outcome is UndoOutcome.PREFLIGHT_REJECTED:
-            self.batch_message = (
-                "一個或多個已重新命名的檔案發生變更，無法繼續復原。"
-            )
-        elif undo.outcome is UndoOutcome.FAILED_RESTORED:
-            self.batch_message = (
-                "復原失敗，但已恢復為重新命名後的狀態；您可以再次嘗試復原。"
-            )
-        else:
-            self.undoable_execution = None
-            self.batch_message = (
-                "復原失敗且復原補償不完整，請手動檢查檔案。"
-            )
+        self.record_undo_result(undo)
+        self.batch_message = undo_result_text(undo)
         self._invalidate_for_refresh()
         return True
 
@@ -685,14 +768,16 @@ class ApplicationController:
 
         self.latest_execution = result
         self.undoable_execution = (
-            result if result.outcome is TransactionOutcome.SUCCEEDED else None
+            result if _has_undo_record(result) else None
         )
 
     def record_undo_result(self, result: UndoResult) -> None:
         """Record an externally produced Undo result without invoking Undo."""
 
         self.latest_undo = result
-        if result.outcome is UndoOutcome.SUCCEEDED:
+        if result.outcome in (UndoOutcome.SUCCEEDED, UndoOutcome.FAILED_RESTORE_INCOMPLETE) or (
+            result.outcome is UndoOutcome.FAILED_RESTORED and undo_location_warning(result)
+        ):
             self.undoable_execution = None
 
     def derive_ui_state(self) -> DerivedUiState:
