@@ -11,20 +11,22 @@ from unicodedata import normalize
 
 from shiboken6 import isValid
 
-from PySide6.QtCore import Qt, QTimer, QSignalBlocker
+from PySide6.QtCore import Qt, QTimer, QSignalBlocker, QThreadPool, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton, QToolButton
+from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton
 
 from music_renamer_core.naming_library import (
     NamingLibrary, NamingLibraryError, LegacyNamingSource, convert_legacy_naming_settings,
 )
 from music_renamer_core.naming_library_store import (
     NamingLibraryStore, LoadedNamingLibrary, MissingNamingLibrary, LibraryToken,
+    NamingLibraryStoreError, default_naming_library_path,
 )
 from .controller import BusyTask, NamingReadiness
+from .naming_export import NamingExportWorker
 from .naming_session import NamingSessionError, Operation, Outcome
 from .naming_store_runner import ThreadPoolStoreRunner
-from .settings import default_settings_path
+from .settings import ApplicationSettingsError, default_settings_path
 from .template_manager import (TemplateManagerHost, TemplateManagerDialog,
                                LibraryEditValues, ManagerEditSnapshot, TemplateWorkingCopy)
 
@@ -166,6 +168,9 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self._history_commit = None
         self._import_cancelled = False
         self._import_error = None
+        self._exporting = False
+        self._export_request = None
+        self._export_result = None
         super().__init__(host, parent, ask=ask)
         owner_ref, dialog_ref = ref(parent) if parent is not None else None, ref(self)
         self.destroyed.connect(lambda: _import_dialog_destroyed(owner_ref, dialog_ref))
@@ -180,6 +185,12 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self.redo_button.clicked.connect(self.redo_edit)
         actions.insertWidget(0, self.undo_button)
         actions.insertWidget(1, self.redo_button)
+        self.export_button = QPushButton("匯出命名設定…")
+        self.export_button.setToolTip(
+            "匯出已儲存的命名範本、藝人別名及標題清理規則。"
+            "不包含尚未儲存的修改、標題擷取選項或其他 GUI 偏好設定。")
+        self.export_button.clicked.connect(self._export_naming_settings)
+        actions.insertWidget(2, self.export_button)
         actions.removeWidget(self.save_button)
         actions.addWidget(self.save_button)
         self.undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
@@ -668,7 +679,107 @@ class CatalogManagerDialog(TemplateManagerDialog):
                                      and self.host.undelivered_result is None)
         self.delivery_button.setText("接收已完成的結果")
         self.delivery_button.setVisible(self.delivery_button.isEnabled())
+        self.export_button.setEnabled(not self._exporting and self._export_snapshot() is not None)
         self._update_history_actions()
+
+    def _export_snapshot(self):
+        if (not isValid(self) or not self.host.terminal_owner_available
+                or self._close_accepted or self.close_in_progress or self.host.importing
+                or self.host.undelivered_result is not None or self.host.delivery_failure
+                or self.host.controller.busy_task is not BusyTask.NONE):
+            return None
+        state = self.host.session.state
+        saved = state.library
+        if (state.reconciliations or not isinstance(saved, LoadedNamingLibrary)
+                or self.host.active is not saved
+                or self.host.controller.catalog_configuration != saved
+                or self.host.controller.naming_readiness is not NamingReadiness.CATALOG_READY):
+            return None
+        return saved, state.draft_generation, self._form_generation, self._close_generation
+
+    def _export_naming_settings(self):
+        if self._exporting:
+            return
+        snapshot = self._export_snapshot()
+        if snapshot is None:
+            QMessageBox.warning(self, "無法匯出命名設定", "目前無法確認已儲存的命名設定，請先建立或重新讀取設定。")
+            return
+
+        self._exporting = True
+        self._update_actions()
+        dispatched = False
+        try:
+            if self.form_dirty or self.host.dirty:
+                QMessageBox.information(self, "匯出已儲存的設定",
+                                        "目前有尚未儲存的修改；匯出檔不會包含這些修改。")
+            if self._export_snapshot() != snapshot:
+                return
+            filename, _ = QFileDialog.getSaveFileName(
+                self, "匯出命名設定", "music-renamer-naming-settings.json", "JSON files (*.json)",
+                options=QFileDialog.Option.DontConfirmOverwrite)
+            if not filename or self._export_snapshot() != snapshot:
+                return
+            destination = Path(filename)
+            if destination.name and not destination.suffix:
+                destination = destination.with_suffix(".json")
+            saved = snapshot[0]
+            try:
+                protected = (saved.token.path, default_catalog_path(),
+                             default_settings_path(), default_naming_library_path())
+            except (ApplicationSettingsError, NamingLibraryStoreError):
+                QMessageBox.warning(self, "無法匯出命名設定", "無法確認本機設定路徑，請確認應用程式的設定資料夾可用。")
+                return
+            settings_path = getattr(getattr(self.parent(), "extraction_settings", None), "path", None)
+            if isinstance(settings_path, Path):
+                protected += (settings_path,)
+            self._export_request = object()
+            worker = NamingExportWorker(saved.library, destination, protected, self._export_request)
+            worker.signals.finished.connect(self._export_finished, Qt.ConnectionType.QueuedConnection)
+            try:
+                QThreadPool.globalInstance().start(worker)
+            except RuntimeError:
+                QMessageBox.warning(self, "無法匯出命名設定", "無法啟動背景匯出，請稍後再試。")
+                return
+            dispatched = True
+        finally:
+            if not dispatched:
+                self._export_request = None
+                self._exporting = False
+                self._recover_actions_after_guard()
+
+    @Slot(object, str)
+    def _export_finished(self, request, error):
+        if request is None or self._export_request is not request or self._export_result is not None:
+            return
+        self._export_result = error
+        self._deliver_export_result()
+
+    def _recover_actions_after_guard(self):
+        super()._recover_actions_after_guard()
+        if isValid(self) and self._export_result is not None:
+            # Let done()/closeEvent() finish deciding whether the Manager stays open.
+            QTimer.singleShot(0, self, self._deliver_export_result)
+
+    @Slot()
+    def _deliver_export_result(self):
+        if self._export_result is None or not isValid(self):
+            return
+        closed = self._close_accepted or not isValid(self.host) or self.host._closing
+        if not closed and self.close_in_progress:
+            return
+
+        error, self._export_result = self._export_result, None
+        self._export_request = None
+        try:
+            if closed:
+                return
+            if error:
+                QMessageBox.warning(self, "無法匯出命名設定", error)
+            else:
+                QMessageBox.information(self, "匯出命名設定", "已匯出已儲存的命名設定。")
+        finally:
+            self._exporting = False
+            self._recover_actions_after_guard()
 
     def _render_status(self):
         super()._render_status()

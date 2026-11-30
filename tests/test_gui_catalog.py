@@ -1437,3 +1437,469 @@ def test_slice3_invalid_rules_do_not_partially_add_valid_templates(history_manag
     assert dialog.host.session.state is state and len(runner.calls) == 1
     assert dialog.capture_edit_snapshot() == snapshot
     assert target not in [entry.id for entry in dialog.host.library.templates]
+
+
+@pytest.fixture
+def export_ui(monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    notices = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        lambda parent, title, message: notices.append(("info", message)))
+    monkeypatch.setattr(QMessageBox, "warning",
+                        lambda parent, title, message: notices.append(("warning", message)))
+    monkeypatch.setattr(CatalogManagerDialog, "_question", lambda *args: True)
+    monkeypatch.setattr(MainWindow, "_confirm_unresolved_exit", lambda *args: True)
+    return notices
+
+
+def test_export_saved_catalog_round_trip_through_existing_import(qtbot, tmp_path, monkeypatch, export_ui):
+    import json
+
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    window, controller, runner = setup(qtbot, source_dir)
+    host = window.naming_host
+    host.initialize(NamingLibrary())
+    assert runner.execute().outcome is Outcome.COMMITTED
+    custom = host.copy("builtin.music-renamer", "自訂", new_id="custom.portable")
+    host.edit(custom, "我的範本", "{title} - {artist}")
+    host.update_rules(artist_aliases=(ArtistAliasRule("藝人 A", "藝人 B"),),
+                      title_cleanup_rules=(
+                          TitleCleanupRule(TitleCleanupRuleKind.REMOVE_PREFIX, "前綴"),
+                          TitleCleanupRule(TitleCleanupRuleKind.REMOVE_SUFFIX, "後綴"),
+                      ))
+    host.save()
+    assert runner.execute().outcome is Outcome.COMMITTED
+    host.select_default(custom)
+    assert runner.execute().outcome is Outcome.COMMITTED
+    source_path = source_dir / "catalog.json"
+    source = NamingLibraryStore(source_path)
+    saved = source.load()
+    original = source_path.read_bytes()
+    assert saved.token.revision > 0
+    controller.set_template_text("{album}")
+    window._manager_requested()
+    dialog = window.manager_dialog
+    host.update_rules(artist_aliases=(ArtistAliasRule("草稿", "沒有保存"),),
+                      title_cleanup_rules=saved.library.title_cleanup_rules)
+    dialog.name_edit.setText("未保存的範本名稱")
+    assert dialog.form_dirty and host.dirty
+
+    def checkpoint():
+        return (host.session.state, dialog.form_dirty, host.dirty, tuple(dialog._history),
+                dialog._history_index, dialog.undo_button.isEnabled(), dialog.redo_button.isEnabled(),
+                len(runner.calls), controller.template_text, controller.extraction_rules)
+
+    before = checkpoint()
+    backup_base = tmp_path / "命名 設定 備份"
+    backup = backup_base.with_suffix(".json")
+
+    def choose(*args, **kwargs):
+        assert args[2:4] == ("music-renamer-naming-settings.json", "JSON files (*.json)")
+        assert kwargs["options"] == QFileDialog.Option.DontConfirmOverwrite
+        return str(backup_base), "JSON files (*.json)"
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    assert dialog.export_button.isEnabled()
+    dialog.export_button.click()
+    qtbot.waitUntil(lambda: len(export_ui) == 2)
+    assert export_ui == [
+        ("info", "目前有尚未儲存的修改；匯出檔不會包含這些修改。"),
+        ("info", "已匯出已儲存的命名設定。"),
+    ]
+    assert checkpoint() == before
+    assert source_path.read_bytes() == original and source.load() == saved
+    exported = NamingLibraryStore(backup).load().library
+    assert exported == replace(saved.library, revision=0)
+    assert exported.default_template_id == custom
+    assert exported.templates[0].id == "custom.portable"
+    assert [item.text for item in exported.title_cleanup_rules] == ["前綴", "後綴"]
+    data = json.loads(backup.read_bytes())
+    assert set(data) == {"schema_version", "revision", "artist_aliases", "title_cleanup_rules",
+                         "templates", "default_template_id"}
+    assert data["schema_version"] == 1 and data["revision"] == 0
+    assert not any(item["id"].startswith("builtin.") for item in data["templates"])
+    assert list(tmp_path.glob(".naming-export-*")) == []
+    dialog.reject()
+
+    # Existing Library import uses a different destination and an explicit default.
+    target_dir = tmp_path / "separate-import"
+    target_dir.mkdir()
+    target_window, _, target_runner = setup(qtbot, target_dir)
+    target_window._manager_requested()
+    target_dialog = target_window.manager_dialog
+    monkeypatch.setattr(QInputDialog, "getItem",
+                        lambda *args: (next(item for item in args[3] if item.endswith(f"({custom})")), True))
+    import_runner = Runner()
+    original_backup = backup.read_bytes()
+    target_dialog.begin_import(backup, legacy=False, runner=import_runner)
+    import_runner.execute()
+    qtbot.waitUntil(lambda: not target_window.naming_host.importing)
+    assert target_runner.calls[-1][0].operation is Operation.INITIALIZE
+    assert target_runner.execute().outcome is Outcome.COMMITTED
+    assert NamingLibraryStore(target_dir / "catalog.json").load().library == exported
+    assert backup.read_bytes() == original_backup
+    assert source_path.read_bytes() == original and source.load() == saved
+
+
+@pytest.mark.parametrize("state", ["missing", "unknown", "stale", "load-error"])
+def test_export_rejects_unconfirmed_observations(qtbot, tmp_path, monkeypatch, export_ui, state):
+    window, _, runner = setup(qtbot, tmp_path, None if state == "missing" else NamingLibrary())
+    host = window.naming_host
+    window._manager_requested()
+    dialog = window.manager_dialog
+    if state in ("unknown", "stale"):
+        host.copy("builtin.music-renamer", "草稿", new_id="custom.draft")
+        host.save()
+        if state == "unknown":
+            runner.deliver(code="commit_outcome_unknown", outcome=Outcome.UNKNOWN)
+        else:
+            runner.deliver(code="stale_save", outcome=Outcome.NOT_COMMITTED)
+    elif state == "load-error":
+        host.reload()
+        runner.deliver(code="io_error")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Opened export picker without a confirmed saved snapshot")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", unexpected)
+    assert not dialog.export_button.isEnabled()
+    dialog._export_naming_settings()
+    assert export_ui == [("warning", "目前無法確認已儲存的命名設定，請先建立或重新讀取設定。")]
+    assert not list(tmp_path.glob("*.json"))
+
+
+@pytest.mark.parametrize("action", ["cancel", "close", "reload"])
+def test_export_picker_does_not_publish_after_cancel_or_owner_change(qtbot, tmp_path, monkeypatch, export_ui, action):
+    window, _, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog = window.manager_dialog
+    destination = tmp_path / "should-not-exist.json"
+
+    def pick(*args, **kwargs):
+        if action == "cancel":
+            return "", ""
+        if action == "close":
+            dialog.reject()
+        else:
+            window.naming_host.reload()
+            runner.deliver(loaded(tmp_path / "catalog.json", digest="b"))
+        return str(destination), "JSON files (*.json)"
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", pick)
+    dialog.export_button.click()
+    assert not destination.exists() and export_ui == []
+    if action == "close":
+        assert window.manager_dialog is None
+    else:
+        assert dialog.export_button.isEnabled()
+
+
+def test_export_existing_file_retained_with_clear_warning(qtbot, tmp_path, monkeypatch, export_ui):
+    window, _, _ = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog = window.manager_dialog
+    existing = tmp_path / "existing.json"
+    existing.write_bytes(b"existing backup")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(existing), ""))
+    dialog.export_button.click()
+    qtbot.waitUntil(lambda: bool(export_ui))
+    assert export_ui == [("warning", "檔案已存在。為保留原檔，請另選檔名。")]
+    assert existing.read_bytes() == b"existing backup"
+    assert list(tmp_path.glob(".naming-export-*")) == []
+
+
+@pytest.mark.parametrize("failure", ["permissions", "partial", "flush", "fsync", "race", "serialization", "readback"])
+def test_export_file_failure_never_reports_success(tmp_path, monkeypatch, failure):
+    from music_renamer_gui import naming_export
+
+    target = tmp_path / "backup.json"
+    original_read = Path.read_bytes
+
+    def fail(*args, **kwargs):
+        raise OSError("injected disk failure")
+
+    def denied(*args, **kwargs):
+        raise PermissionError("injected permission denial")
+
+    class PartialWrite:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def write(self, payload):
+            return self.stream.write(payload[:5])
+
+        def close(self):
+            self.stream.close()
+
+    class FlushFailure(PartialWrite):
+        def write(self, payload):
+            return self.stream.write(payload)
+
+        def flush(self):
+            fail()
+
+    def invalid(*args):
+        raise ValueError("injected invalid JSON serialization")
+
+    publish = naming_export._ExportWindows.publish
+
+    def collision(api, handle, name):
+        target.write_bytes(b"race winner")
+        publish(api, handle, name)
+
+    if failure == "permissions":
+        open_relative = naming_export._ExportWindows.open_relative
+
+        def deny_creation(api, directory, name, *, create=False):
+            if create:
+                denied()
+            return open_relative(api, directory, name)
+
+        monkeypatch.setattr(naming_export._ExportWindows, "open_relative", deny_creation)
+    elif failure in ("partial", "flush"):
+        fdopen = naming_export.os.fdopen
+        wrapper = PartialWrite if failure == "partial" else FlushFailure
+        monkeypatch.setattr(naming_export.os, "fdopen", lambda *args: wrapper(fdopen(*args)))
+    elif failure == "fsync":
+        monkeypatch.setattr(naming_export.os, "fsync", fail)
+    elif failure == "race":
+        monkeypatch.setattr(naming_export._ExportWindows, "publish", collision)
+    elif failure == "serialization":
+        monkeypatch.setattr(naming_export, "serialize_naming_library", invalid)
+    elif failure == "readback":
+        monkeypatch.setattr(naming_export, "_read_published", fail)
+
+    expected = {"permissions": "無法寫入", "partial": "無法寫入", "fsync": "無法寫入",
+                "flush": "無法寫入", "race": "檔案已存在",
+                "serialization": "無法轉成", "readback": "已發布，但無法確認"}
+    with pytest.raises(naming_export.NamingExportError, match=expected[failure]):
+        naming_export.write_naming_export(NamingLibrary(), target, ())
+    assert list(tmp_path.glob(".naming-export-*")) == []
+    if failure == "race":
+        assert original_read(target) == b"race winner"
+    elif failure == "readback":
+        assert original_read(target).startswith(b"{")
+    else:
+        assert not target.exists()
+
+
+def test_export_rejects_protected_path_even_when_missing(tmp_path):
+    from music_renamer_gui.naming_export import NamingExportError, write_naming_export
+
+    protected = tmp_path / "Settings.json"
+    with pytest.raises(NamingExportError, match="保存應用程式設定"):
+        write_naming_export(NamingLibrary(), tmp_path / "SETTINGS.JSON", (protected,))
+    assert not protected.exists()
+
+
+
+def test_export_retains_logical_builtin_default(tmp_path):
+    from music_renamer_gui.naming_export import write_naming_export
+
+    saved = NamingLibrary(revision=4)
+    destination = tmp_path / "builtin-default.json"
+    write_naming_export(saved, destination, ())
+    imported = NamingLibraryStore(destination).load().library
+    assert imported.templates == ()
+    assert imported.default_template_id == "builtin.music-renamer"
+    assert imported.resolve_template() == saved.resolve_template()
+    assert imported.revision == 0
+
+
+@pytest.mark.parametrize("destroy", [False, True])
+def test_export_worker_delivery_after_manager_close(qtbot, tmp_path, monkeypatch, export_ui, destroy):
+    from threading import Event
+    from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
+    from shiboken6 import isValid
+    from music_renamer_gui import naming_export
+
+    window, _, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog = window.manager_dialog
+    destination = tmp_path / "standalone-backup.json"
+    entered, proceed = Event(), Event()
+    real_write = naming_export.write_naming_export
+
+    def paused_write(*args):
+        entered.set()
+        if not proceed.wait(5):
+            raise AssertionError("Timed out waiting for Manager close")
+        real_write(*args)
+
+    monkeypatch.setattr(naming_export, "write_naming_export", paused_write)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(destination), ""))
+    dialog.export_button.click()
+    try:
+        qtbot.waitUntil(entered.is_set)
+        assert not dialog.export_button.isEnabled()
+        if destroy:
+            dialog.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            assert not isValid(dialog)
+        else:
+            dialog.reject()
+        assert window.manager_dialog is None
+    finally:
+        proceed.set()
+        assert QThreadPool.globalInstance().waitForDone(5000)
+    QApplication.processEvents()
+    assert export_ui == []
+    assert NamingLibraryStore(destination).load().library == NamingLibrary()
+    assert len(runner.calls) == 1
+
+
+
+@pytest.mark.parametrize("entry", ["parent", "ancestor"])
+@pytest.mark.parametrize("phase", ["create", "publish", "readback"])
+def test_export_directory_identity_until_readback(tmp_path, monkeypatch, entry, phase):
+    from music_renamer_gui import naming_export
+
+    parent = tmp_path / "容器" / "命名 資料夾"
+    parent.mkdir(parents=True)
+    selected = parent if entry == "parent" else parent.parent
+    moved = selected.with_name("moved")
+    existing = parent / "keep.json"
+    existing.write_bytes(b"original file")
+    original_stat = parent.stat()
+    destination = parent / "backup.json"
+    open_relative = naming_export._ExportWindows.open_relative
+    attempts = []
+
+    def try_replacement():
+        try:
+            selected.rename(moved)
+        except PermissionError as exc:
+            attempts.append(exc.winerror)
+        else:
+            parent.mkdir(parents=True)
+            existing.write_bytes(b"replacement file")
+            attempts.append("replaced")
+
+    def create_or_open(api, directory, name, *, create=False):
+        if create:
+            try_replacement()
+        return open_relative(api, directory, name, create=create)
+
+    def at_phase(action):
+        def wrapped(*args):
+            try_replacement()
+            return action(*args)
+        return wrapped
+
+    if phase == "create":
+        monkeypatch.setattr(naming_export._ExportWindows, "open_relative", create_or_open)
+    elif phase == "publish":
+        monkeypatch.setattr(naming_export._ExportWindows, "publish", at_phase(naming_export._ExportWindows.publish))
+    else:
+        monkeypatch.setattr(naming_export, "_read_published", at_phase(naming_export._read_published))
+    naming_export.write_naming_export(NamingLibrary(), destination, ())
+    assert attempts in ([32], [5])
+    assert not moved.exists()
+    assert parent.stat().st_dev == original_stat.st_dev and parent.stat().st_ino == original_stat.st_ino
+    assert existing.read_bytes() == b"original file"
+    assert NamingLibraryStore(destination).load().library == NamingLibrary()
+    assert list(parent.glob(".naming-export-*.tmp")) == []
+
+
+@pytest.mark.parametrize("accept,error", [(False, True), (True, True), (False, False)])
+def test_export_terminal_during_close_confirmation(qtbot, tmp_path, monkeypatch, export_ui, accept, error):
+    from threading import Event
+    from PySide6.QtCore import QThreadPool
+    from music_renamer_gui import naming_export
+
+    window, _, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog = window.manager_dialog
+    destination = tmp_path / "backup.json"
+    entered, proceed = Event(), Event()
+    messages = []
+    real = naming_export.write_naming_export
+
+    def paused(*args):
+        entered.set()
+        assert proceed.wait(5)
+        messages.append("worker")
+        if error:
+            raise naming_export.NamingExportError("寫入故障")
+        real(*args)
+
+    def confirm(reason):
+        assert reason == "discard" and dialog.close_in_progress
+        proceed.set()
+        assert QThreadPool.globalInstance().waitForDone(5000)
+        QApplication.processEvents()
+        assert export_ui == []
+        return accept
+
+    monkeypatch.setattr(naming_export, "write_naming_export", paused)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(destination), ""))
+    dialog.export_button.click()
+    try:
+        qtbot.waitUntil(entered.is_set)
+        window.naming_host.update_rules(artist_aliases=(ArtistAliasRule("草稿", "編輯"),),
+                                        title_cleanup_rules=())
+        before = window.naming_host.session.state
+        history = tuple(dialog._history), dialog._history_index
+        monkeypatch.setattr(dialog, "_question", confirm)
+        dialog.reject()
+        QApplication.processEvents()
+        assert destination.exists() is not error
+        assert messages == ["worker"] and len(runner.calls) == 1
+        if accept:
+            assert window.manager_dialog is None and export_ui == []
+        else:
+            assert window.manager_dialog is dialog and dialog.export_button.isEnabled()
+            assert export_ui == ([("warning", "寫入故障")] if error else
+                                 [("info", "已匯出已儲存的命名設定。")])
+            assert window.naming_host.session.state is before
+            assert (tuple(dialog._history), dialog._history_index) == history
+    finally:
+        proceed.set()
+        assert QThreadPool.globalInstance().waitForDone(5000)
+        monkeypatch.setattr(dialog, "_question", lambda *args: True)
+
+
+
+def test_export_terminal_notifications_only_deliver_once_for_current_request(qtbot, tmp_path, monkeypatch, export_ui):
+    from music_renamer_gui import catalog
+
+    window, _, runner = setup(qtbot, tmp_path, NamingLibrary())
+    window._manager_requested()
+    dialog = window.manager_dialog
+    requests = []
+
+    class Pool:
+        @staticmethod
+        def globalInstance():
+            return Pool()
+
+        def start(self, worker):
+            requests.append(worker)
+
+    monkeypatch.setattr(catalog, "QThreadPool", Pool)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "backup.json"), ""))
+    before = window.naming_host.session.state
+    dialog.export_button.click()
+    assert not dialog.export_button.isEnabled()
+    first = requests[0]
+    first.signals.finished.emit(first.request, "第一次故障")
+    first.signals.finished.emit(first.request, "重複故障")
+    qtbot.waitUntil(lambda: bool(export_ui))
+    assert export_ui == [("warning", "第一次故障")]
+
+    dialog.export_button.click()
+    second = requests[1]
+    first.signals.finished.emit(first.request, "舊故障")
+    QApplication.processEvents()
+    assert not dialog.export_button.isEnabled()
+    assert export_ui == [("warning", "第一次故障")]
+    second.signals.finished.emit(second.request, "")
+    second.signals.finished.emit(second.request, "重複故障")
+    qtbot.waitUntil(lambda: len(export_ui) == 2)
+    QApplication.processEvents()
+    assert export_ui == [("warning", "第一次故障"), ("info", "已匯出已儲存的命名設定。")]
+    assert dialog.export_button.isEnabled()
+    assert len(requests) == 2 and len(runner.calls) == 1
+    assert window.naming_host.session.state is before
