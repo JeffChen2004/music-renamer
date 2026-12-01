@@ -3,12 +3,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication, QInputDialog, QFileDialog, QLineEdit
+from PySide6.QtWidgets import QApplication, QInputDialog, QFileDialog, QLineEdit, QMessageBox
 
 from music_renamer_core import ArtistAliasRule, TitleCleanupRule, TitleCleanupRuleKind, RenamePlan
 from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
-from music_renamer_core.naming_library_store import NamingLibraryStore, MissingNamingLibrary, LoadedNamingLibrary, LibraryToken
-from music_renamer_gui.catalog import CatalogHost, CatalogManagerDialog, LegacyImportReader, default_catalog_path
+from music_renamer_core.naming_library_store import NamingLibraryStore, MissingNamingLibrary, LoadedNamingLibrary, LibraryToken, NamingLibraryStoreError
+from music_renamer_gui.catalog import CatalogHost, CatalogManagerDialog, default_catalog_path
+from music_renamer_gui.naming_import import NamingImportReader
 from music_renamer_gui.main_window import MainWindow
 from music_renamer_gui.controller import ApplicationController, NamingReadiness, BusyTask
 from music_renamer_gui.naming_session import Operation, Outcome, StoreResult, StoreFailure, NamingSessionError
@@ -76,7 +77,7 @@ def test_missing_setup_cancel_no_io_and_lean_controls(qtbot, tmp_path):
     assert window.extraction_button.text() == "標題擷取…"
     window._manager_requested()
     dialog = window.manager_dialog
-    assert len(dialog.setup_buttons) == 3
+    assert [button.text() for button in dialog.setup_buttons] == ["使用預設設定", "從檔案匯入設定…"]
     dialog.reject()
     assert window.manager_dialog is None
     assert len(runner.calls) == 1 and runner.calls[0][0].operation is Operation.LOAD
@@ -311,7 +312,7 @@ def test_explicit_import_is_one_source_and_never_changes_extraction(qtbot, tmp_p
     if legacy:
         ApplicationSettingsStore(source).save(ApplicationSettings(
             artist_aliases=(ArtistAliasRule('A', 'B'),), extraction_rules=ExtractionRuleConfig(False, True)))
-        observation = LegacyImportReader(source).load()
+        observation = NamingImportReader(source).load()
     else:
         observation = NamingLibraryStore(source).initialize(NamingLibrary(
             templates=(TemplateDefinition('custom.shared', 'Shared', '{title}'),),
@@ -321,8 +322,9 @@ def test_explicit_import_is_one_source_and_never_changes_extraction(qtbot, tmp_p
     def select(*args):
         return (args[3][-1], accept)
     monkeypatch.setattr(QInputDialog, 'getItem', select)
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
     import_runner = Runner()
-    dialog.begin_import(source, legacy=legacy, runner=import_runner)
+    dialog.begin_import(source, runner=import_runner)
     import_runner.deliver(observation)
     qtbot.waitUntil(lambda: not window.naming_host.importing)
     if accept:
@@ -340,13 +342,13 @@ def test_invalid_import_and_picker_cancel_no_writes(qtbot, tmp_path, monkeypatch
     window._manager_requested()
     dialog = window.manager_dialog
     monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *args: ('', ''))
-    dialog._import(True)
+    dialog._import()
     assert not window.naming_host.importing and len(runner.calls) == 1
     bad = tmp_path/'bad.json'; bad.write_text('{bad', encoding='utf8')
-    with pytest.raises(ValueError):
-        LegacyImportReader(bad).load()
+    with pytest.raises(NamingLibraryStoreError, match='invalid_document'):
+        NamingImportReader(bad).load()
     imported = Runner()
-    dialog.begin_import(bad, legacy=False, runner=imported)
+    dialog.begin_import(bad, runner=imported)
     imported.deliver(code='invalid_document')
     qtbot.waitUntil(lambda: not window.naming_host.importing)
     assert len(runner.calls) == 1 and not controller.naming_ready
@@ -413,7 +415,7 @@ def test_import_cancel_during_read_never_initializes(qtbot, tmp_path, monkeypatc
     dialog = window.manager_dialog
     imported = Runner()
     path = tmp_path/'source.json'
-    dialog.begin_import(path, legacy=False, runner=imported)
+    dialog.begin_import(path, runner=imported)
     dialog.reject()
     assert imported.calls[-1][1].is_set()
     assert window.manager_dialog is dialog
@@ -533,9 +535,9 @@ def test_missing_id_invalid_rules_and_parallel_import_rejected(qtbot, tmp_path):
     window._manager_requested()
     dialog = window.manager_dialog
     imported = Runner()
-    dialog.begin_import(tmp_path/'source.json', legacy=False, runner=imported)
+    dialog.begin_import(tmp_path/'source.json', runner=imported)
     with pytest.raises(NamingSessionError):
-        dialog.begin_import(tmp_path/'other.json', legacy=False, runner=Runner())
+        dialog.begin_import(tmp_path/'other.json', runner=Runner())
     dialog.reject()
     imported.deliver(code='cancelled_read')
     qtbot.waitUntil(lambda: not host.importing)
@@ -683,7 +685,7 @@ def import_through_picker(window, monkeypatch, tmp_path, mode):
     monkeypatch.setattr(QFileDialog, 'getOpenFileName', lambda *args: (str(tmp_path/'source.json'), ''))
     window._manager_requested()
     dialog = window.manager_dialog
-    dialog._import(False)
+    dialog._import()
     return dialog, runner
 
 
@@ -695,7 +697,7 @@ def test_p2_import_definite_rejection_releases_ownership(qtbot, tmp_path, monkey
     assert reader.session.state.pending is None
     assert reader.last_result.outcome is Outcome.READ_ONLY
     assert reader.last_result.failure.code == 'submission_failed'
-    assert 'submission_failed' in dialog.status_label.text()
+    assert 'submission_failed' in dialog.status_label.toolTip()
     assert len(imported.calls) == 1 and len(runner.calls) == 1
     assert not (tmp_path/'catalog.json').exists()
     dialog.reject()
@@ -1531,11 +1533,11 @@ def test_export_saved_catalog_round_trip_through_existing_import(qtbot, tmp_path
     target_dialog = target_window.manager_dialog
     monkeypatch.setattr(QInputDialog, "getItem",
                         lambda *args: (next(item for item in args[3] if item.endswith(f"({custom})")), True))
-    import_runner = Runner()
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
     original_backup = backup.read_bytes()
-    target_dialog.begin_import(backup, legacy=False, runner=import_runner)
-    import_runner.execute()
-    qtbot.waitUntil(lambda: not target_window.naming_host.importing)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(backup), ""))
+    target_dialog.setup_buttons[1].click()
+    qtbot.waitUntil(lambda: len(target_runner.calls) == 2 and not target_window.naming_host.importing)
     assert target_runner.calls[-1][0].operation is Operation.INITIALIZE
     assert target_runner.execute().outcome is Outcome.COMMITTED
     assert NamingLibraryStore(target_dir / "catalog.json").load().library == exported
@@ -1903,3 +1905,198 @@ def test_export_terminal_notifications_only_deliver_once_for_current_request(qtb
     assert dialog.export_button.isEnabled()
     assert len(requests) == 2 and len(runner.calls) == 1
     assert window.naming_host.session.state is before
+
+
+
+def test_slice2_setup_default_action_initializes_without_import(qtbot, tmp_path, monkeypatch):
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: pytest.fail("Unexpected file picker"))
+    dialog.setup_buttons[0].click()
+    assert runner.calls[-1][0].operation is Operation.INITIALIZE
+    assert not controller.naming_ready
+    runner.execute()
+    assert controller.naming_ready
+    assert NamingLibraryStore(tmp_path / "catalog.json").load().library == NamingLibrary()
+
+
+@pytest.mark.parametrize("version", [1, 2, 3])
+def test_slice2_unified_picker_imports_legacy_versions(qtbot, tmp_path, monkeypatch, version):
+    import json
+
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    source = tmp_path / "not-a-format-hint.json"
+    aliases = [{"source":"Synthetic A", "target":"Synthetic B"}]
+    data = {"schema_version": version, "artist_aliases": aliases}
+    if version >= 2:
+        data["title_cleanup_rules"] = [{"type":"remove_prefix", "text":"[Synthetic]"},
+                                       {"type":"remove_suffix", "text":" Demo"}]
+    if version == 3:
+        data["extraction_rules"] = {"artist_quoted_title":False, "title_slash_artist":True}
+    source.write_text(json.dumps(data), encoding="utf-8")
+    original = source.read_bytes()
+    target = tmp_path / "catalog.json"
+    extraction = controller.extraction_rules
+    confirmed = []
+
+    def choose(*args):
+        assert args[4] == 0 and args[3][0] == "請選擇預設範本"
+        return args[3][1], True
+
+    def confirm(*args):
+        assert not target.exists() and len(runner.calls) == 1
+        confirmed.append(args[2])
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    dialog.setup_buttons[1].click()
+    qtbot.waitUntil(lambda: len(runner.calls) == 2)
+    assert not target.exists() and not controller.naming_ready
+    assert len(confirmed) == 1 and ("不會套用" in confirmed[0]) == (version == 3)
+    assert runner.calls[-1][0].operation is Operation.INITIALIZE
+    runner.execute()
+    stored = NamingLibraryStore(target).load().library
+    assert stored.revision == 0 and stored.default_template_id == "builtin.music-renamer"
+    assert stored.artist_aliases == (ArtistAliasRule("Synthetic A", "Synthetic B"),)
+    assert [rule.text for rule in stored.title_cleanup_rules] == ([] if version == 1 else ["[Synthetic]", " Demo"])
+    assert source.read_bytes() == original and controller.extraction_rules == extraction
+    assert dialog.status_label.text() == "已成功匯入命名設定。"
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("malformed", "invalid_document"),
+    ("duplicate", "invalid_document"),
+    ("unsupported_version", "unsupported_import_format"),
+    ("mixed", "ambiguous_import_format"),
+    ("invalid_extraction", "invalid_document"),
+    ("builtin_redefinition", "invalid_document"),
+])
+def test_slice2_invalid_import_never_prompts_or_writes(qtbot, tmp_path, monkeypatch, case, expected):
+    import json
+    from music_renamer_core.naming_library import serialize_naming_library
+
+    window, _, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    source = tmp_path / "input.json"
+    data = json.loads(serialize_naming_library(NamingLibrary()))
+    extraction = {"artist_quoted_title":False, "title_slash_artist":True}
+    if case == "unsupported_version":
+        data["schema_version"] = 2
+    elif case == "mixed":
+        data["extraction_rules"] = extraction
+    elif case == "invalid_extraction":
+        data = {"schema_version":3, "artist_aliases":[], "title_cleanup_rules":[],
+                "extraction_rules":extraction | {"artist_quoted_title":"false"}}
+    elif case == "builtin_redefinition":
+        data["templates"] = [{"id":"builtin.music-renamer", "display_name":"Overwrite", "template":"{title}"}]
+    text = {"malformed":"{broken", "duplicate":'{"schema_version":1,"schema_version":1,"artist_aliases":[]}'}
+    source.write_text(text.get(case,json.dumps(data)), encoding="utf-8")
+    original = source.read_bytes()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: pytest.fail("Invalid input reached selection"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: pytest.fail("Invalid input reached confirmation"))
+    dialog.setup_buttons[1].click()
+    qtbot.waitUntil(lambda: not window.naming_host.importing)
+    assert expected in dialog.status_label.toolTip()
+    assert expected not in dialog.status_label.text()
+    assert "無法" in dialog.status_label.text() and len(runner.calls) == 1
+    assert source.read_bytes() == original and not (tmp_path / "catalog.json").exists()
+
+
+def test_slice2_detector_rejects_two_parser_matches(monkeypatch):
+    from types import SimpleNamespace
+    from music_renamer_core.naming_library import NamingLibraryError
+    from music_renamer_gui import naming_import
+
+    monkeypatch.setattr(naming_import, "parse_naming_library", lambda text: NamingLibrary())
+    monkeypatch.setattr(naming_import, "convert_legacy_naming_settings",
+                        lambda *args: SimpleNamespace(library=NamingLibrary(), retained_application_json="{}"))
+    with pytest.raises(NamingLibraryError) as rejected:
+        naming_import._classify("{}")
+    assert rejected.value.code == "ambiguous_import_format"
+
+
+@pytest.mark.parametrize("action", ["placeholder", "cancel_final", "valid_target_created", "invalid_target_created",
+                                   "target_reloaded", "dialog_destroyed"])
+def test_slice2_confirmation_fails_closed(qtbot, tmp_path, monkeypatch, action):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    dialog = window.manager_dialog
+    target = tmp_path / "catalog.json"
+    src = tmp_path / "source.json"
+    source_store = NamingLibraryStore(src)
+    first = source_store.initialize(NamingLibrary())
+    source_store.save(replace(first.library,artist_aliases=(ArtistAliasRule("A","B"),)),first.token)
+    original = src.read_bytes()
+    confirmed = []
+
+    def confirm(*args):
+        if args[1] != "確認匯入":
+            return QMessageBox.StandardButton.Yes
+        assert not target.exists()
+        confirmed.append(args[2])
+        if action == "placeholder":
+            pytest.fail("Placeholder must not confirm")
+        if action == "cancel_final":
+            return QMessageBox.StandardButton.No
+        if action == "valid_target_created":
+            NamingLibraryStore(target).initialize(NamingLibrary())
+        elif action == "invalid_target_created":
+            target.write_bytes(b"{broken")
+        elif action == "target_reloaded":
+            window.naming_host.reload()
+            runner.execute()
+        elif action == "dialog_destroyed":
+            dialog.deleteLater()
+            QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(src), ""))
+    monkeypatch.setattr(QInputDialog, "getItem",
+                        lambda *args: (args[3][0 if action == "placeholder" else 1], True))
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    dialog.setup_buttons[1].click()
+    qtbot.waitUntil(lambda: not window.naming_host.importing)
+    assert not controller.naming_ready and src.read_bytes() == original
+    if action.endswith("_target_created"):
+        expected = target.read_bytes()
+        assert runner.calls[-1][0].operation is Operation.INITIALIZE
+        result = runner.execute()
+        assert result.failure.code == "already_exists" and target.read_bytes() == expected
+        assert "無法覆寫" in dialog.status_label.text() and not controller.naming_ready
+    else:
+        assert not any(call[0].operation is Operation.INITIALIZE for call in runner.calls)
+        assert not target.exists()
+        if action == "placeholder":
+            assert not confirmed and "請先選擇" in dialog.status_label.text()
+
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_slice2_known_existing_catalog_never_admits_import(qtbot, tmp_path, monkeypatch, invalid):
+    target = tmp_path / "catalog.json"
+    if invalid:
+        target.write_bytes(b"{broken")
+    else:
+        NamingLibraryStore(target).initialize(NamingLibrary())
+    original = target.read_bytes()
+    runner = Runner()
+    controller = ApplicationController(naming_readiness=NamingReadiness.PENDING)
+    window = MainWindow(controller)
+    qtbot.addWidget(window)
+    window.start_naming_startup(catalog_path=target, runner=runner)
+    runner.execute()
+    window._manager_requested()
+    dialog = window.manager_dialog
+    assert all(button.isHidden() for button in dialog.setup_buttons)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: pytest.fail("Import picker opened"))
+    dialog._import()
+    assert len(runner.calls) == 1 and target.read_bytes() == original

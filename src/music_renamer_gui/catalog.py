@@ -1,7 +1,6 @@
 """Renamer-owned Catalog. One Store/Session owns naming; no Binding IO."""
 from __future__ import annotations
 
-import hashlib
 from dataclasses import replace
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,15 +14,14 @@ from PySide6.QtCore import Qt, QTimer, QSignalBlocker, QThreadPool, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton
 
-from music_renamer_core.naming_library import (
-    NamingLibrary, NamingLibraryError, LegacyNamingSource, convert_legacy_naming_settings,
-)
+from music_renamer_core.naming_library import NamingLibrary, NamingLibraryError
 from music_renamer_core.naming_library_store import (
-    NamingLibraryStore, LoadedNamingLibrary, MissingNamingLibrary, LibraryToken,
+    LoadedNamingLibrary, MissingNamingLibrary,
     NamingLibraryStoreError, default_naming_library_path,
 )
 from .controller import BusyTask, NamingReadiness
 from .naming_export import NamingExportWorker
+from .naming_import import NamingImportReader, NamingImportObservation
 from .naming_session import NamingSessionError, Operation, Outcome
 from .naming_store_runner import ThreadPoolStoreRunner
 from .settings import ApplicationSettingsError, default_settings_path
@@ -57,19 +55,6 @@ def _deliver_import_terminal(host, reader, dialog_ref, owner_ref, notice):
             host.changed.emit()
         return
     dialog._finish_import(reader, notice)
-
-
-class LegacyImportReader:
-    """Read-only conversion in the existing background runner; never writes a source."""
-    def __init__(self, path):
-        self.path = path
-
-    def load(self):
-        raw = self.path.read_bytes()
-        library = convert_legacy_naming_settings(
-            raw.decode("utf-8"), LegacyNamingSource.MUSIC_RENAMER).library
-        return LoadedNamingLibrary(library, LibraryToken(
-            self.path, library.revision, hashlib.sha256(raw).hexdigest()))
 
 
 class CatalogHost(TemplateManagerHost):
@@ -168,6 +153,7 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self._history_commit = None
         self._import_cancelled = False
         self._import_error = None
+        self._import_request = None
         self._exporting = False
         self._export_request = None
         self._export_result = None
@@ -220,13 +206,12 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self.layout().insertWidget(self.layout().count() - 1, self.diagnostics_label)
         self.layout().itemAt(0).widget().setText(
             "管理檔名範本、藝人別名與標題清理；確認保存成功後才套用。標題擷取另行設定。")
-        self.setup_hint = QLabel("首次使用請建立預設設定，或明確匯入一種舊來源。原始檔不會被改寫。")
+        self.setup_hint = QLabel("首次使用時，可以使用預設設定，或從 JSON 檔案匯入。匯入不會改寫原始檔。")
         self.layout().insertWidget(1, self.setup_hint)
         row = QHBoxLayout()
         self.setup_buttons = []
-        for label, action in (("建立預設設定", self._initialize_defaults),
-                              ("匯入舊本機設定…", lambda: self._import(True)),
-                              ("匯入舊 Shared Library…", lambda: self._import(False))):
+        for label, action in (("使用預設設定", self._initialize_defaults),
+                              ("從檔案匯入設定…", self._import)):
             button = QPushButton(label)
             button.clicked.connect(action)
             row.addWidget(button)
@@ -652,12 +637,13 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self._sync_edit_history()
         if not hasattr(self, "setup_buttons"):
             return
-        missing = isinstance(self.host.session.state.library, MissingNamingLibrary)
+        state = self.host.session.state
+        missing = isinstance(state.library, MissingNamingLibrary)
         self.setup_hint.setVisible(missing)
         for button in self.setup_buttons:
             button.setVisible(missing)
             button.setEnabled(missing and self.host.terminal_owner_available and not self.host.importing
-                              and not self.close_in_progress and not self.host.dirty)
+                              and not self.close_in_progress and not self.host.dirty and not state.reconciliations)
 
     def _update_actions(self):
         super()._update_actions()
@@ -808,7 +794,11 @@ class CatalogManagerDialog(TemplateManagerDialog):
             else:
                 message = "設定需要核對。請先讀取目前已保存的設定，再決定是否採用。"
         elif result is not None and result.failure is not None:
-            if result.request.operation is Operation.SAVE and result.outcome is Outcome.NOT_COMMITTED:
+            if result.failure.code == "already_exists" and result.request.operation is Operation.INITIALIZE:
+                message = "已有命名設定，無法覆寫。請重新讀取目前的設定。"
+            elif result.failure.code == "invalid_document" and result.request.operation is Operation.LOAD:
+                message = "目前的設定檔案損壞或內容無效。請檢查檔案後重新讀取。"
+            elif result.request.operation is Operation.SAVE and result.outcome is Outcome.NOT_COMMITTED:
                 message = "保存失敗，修改仍保留。"
             else:
                 message = "無法完成命名設定操作，請檢查詳細資訊。"
@@ -816,7 +806,8 @@ class CatalogManagerDialog(TemplateManagerDialog):
             message = ("已請求取消匯入，等待背景操作的最終結果。" if self._import_cancelled else
                        "正在唯讀驗證匯入來源；尚未建立命名設定。")
         elif self._import_error:
-            message = self._import_error
+            message, details = self._import_error
+            self.status_label.setToolTip(details)
         elif self.host.dirty or self.form_dirty:
             message = "有未保存的修改。"
         elif isinstance(state.library, MissingNamingLibrary):
@@ -828,9 +819,12 @@ class CatalogManagerDialog(TemplateManagerDialog):
               and result.observation == state.library == self.host.active
               and self.host.controller.catalog_configuration == state.library
               and self.host.controller.naming_ready):
-            message = ("已保存並套用。" if
-                       self.host.controller.template_text == state.library.library.resolve_template().template else
-                       "已保存命名設定；當次工作格式另有臨時修改。")
+            if result.request is self._import_request:
+                message = "已成功匯入命名設定。"
+            else:
+                message = ("已保存並套用。" if
+                           self.host.controller.template_text == state.library.library.resolve_template().template else
+                           "已保存命名設定；當次工作格式另有臨時修改。")
         elif isinstance(state.library, LoadedNamingLibrary):
             message = "已載入設定。"
         else:
@@ -881,26 +875,26 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self._import_error = None
         self._run(lambda: self.host.initialize(NamingLibrary()))
 
-    def _import(self, legacy):
-        if (self.close_in_progress or self.host.importing or self.host.dirty
-                or not self.host.terminal_owner_available
-                or not isinstance(self.host.session.state.library, MissingNamingLibrary)):
+    def _import(self):
+        host = self.host
+        if (self.close_in_progress or host.importing or host.dirty or not host.terminal_owner_available
+                or host.session.state.reconciliations
+                or not isinstance(host.session.state.library, MissingNamingLibrary)):
             return
+        target = host.session.state
         # Keep ownership across modal picker/confirmation event loops.
-        self.host.importing = True
+        host.importing = True
+        self._import_error = None
         self.refresh()
         try:
-            path, _ = QFileDialog.getOpenFileName(self, "選擇舊本機設定" if legacy else "選擇 Shared Library",
-                                                 "", "JSON (*.json)")
-            if not path:
-                self.host.importing = False
+            path, _ = QFileDialog.getOpenFileName(self, "選擇命名設定檔", "", "JSON (*.json)")
+            host.importing = False
+            if not self._import_view_available():
+                return
+            if not path or target is not host.session.state:
                 self.refresh()
                 return
-            if self.close_in_progress or self.host._closing:
-                self.host.importing = False
-                return
-            self.host.importing = False
-            self.begin_import(Path(path), legacy=legacy)
+            self.begin_import(Path(path))
         except Exception as error:
             # Session retains pending for ambiguous submission. A thrown submit
             # is not evidence of definite rejection or completion.
@@ -910,15 +904,34 @@ class CatalogManagerDialog(TemplateManagerDialog):
             if pending:
                 self._import_cancelled = True
             if isValid(self):
-                self._error(error)
-                self._import_error = self.status_label.text()
+                self._set_import_error(getattr(error, "code", None), str(error))
                 self.refresh()
 
-    def begin_import(self, path, *, legacy, runner=None):
+    def _set_import_error(self, code, details=""):
+        messages = {
+            "invalid_document": "設定檔案損壞或內容無效，無法匯入。",
+            "unsupported_import_format": "不支援此設定格式或版本，無法匯入。",
+            "ambiguous_import_format": "設定檔混合了不同格式，無法安全匯入。",
+            "import_missing": "找不到所選的設定檔。",
+            "invalid_import_path": "請選擇其他命名設定檔案。",
+            "select_default_required": "請先選擇匯入後要使用的預設範本。",
+        }
+        self._import_error = (messages.get(code, "無法讀取或匯入設定檔，請檢查來源後再試。"),
+                              "\n".join(filter(None, (code, details))))
+
+    def _import_view_available(self):
+        if not isValid(self) or not isValid(self.host) or self.close_in_progress or self._close_accepted:
+            return False
+        owner = self.parent()
+        return (owner is not None and isValid(owner) and owner.manager_dialog is self
+                and not owner._exit_accepted and not self.host._closing)
+
+    def begin_import(self, path, *, runner=None):
         """Explicit read-only source load; initialization requires a second confirmation."""
         host = self.host
         if (self.close_in_progress or host._closing or host.dirty or host.importing
                 or not host.terminal_owner_available
+                or host.session.state.reconciliations
                 or not isinstance(host.session.state.library, MissingNamingLibrary)):
             raise NamingSessionError("missing_observation_required")
         if not path.is_absolute() or path == host.session.state.library_path:
@@ -927,7 +940,7 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self._import_cancelled = False
         self._import_error = None
         reader = TemplateManagerHost(library_path=path, runner=runner or ThreadPoolStoreRunner(
-                library_factory=LegacyImportReader if legacy else NamingLibraryStore))
+                library_factory=NamingImportReader))
         host.import_reader = reader
         # Retain read owner for MainWindow's existing all-owner close protocol.
         self.parent().naming_close_owners.append(reader)
@@ -940,42 +953,62 @@ class CatalogManagerDialog(TemplateManagerDialog):
     def _finish_import(self, reader, notice):
         host = self.host
         try:
-            if (not isValid(self) or host.import_reader is not reader or self.close_in_progress or host._closing
+            if (not self._import_view_available() or host.import_reader is not reader
                     or not host.importing or not reader.owns_terminal_notice(notice)):
                 return
             if self._import_cancelled:
-                self._import_error = "匯入已取消；未建立命名設定。"
+                self._import_error = ("匯入已取消；未建立命名設定。", "")
                 return
             result = notice.result
-            if result.failure or not isinstance(result.observation, LoadedNamingLibrary):
-                raise NamingSessionError(result.failure.code if result.failure else "import_missing")
-            library = result.observation.library
+            if result.failure:
+                self._set_import_error(result.failure.code,
+                                       "\n".join(detail.message for detail in result.failure.details))
+                return
+            observation = result.observation
+            if not isinstance(observation, LoadedNamingLibrary):
+                self._set_import_error("import_missing")
+                return
+            library = observation.library
             definitions = library.available_templates
             labels = [f"{entry.display_name} ({entry.id})" for entry in definitions]
-            # Explicit selection, even for a source with a default: no Binding
-            # selected ID is guessed or silently copied from another source.
-            selected, ok = QInputDialog.getItem(self, "確認匯入", "選擇新 Catalog 的預設範本：",
-                                               labels, -1, False)
-            if not ok or selected not in labels:
+            target = host.session.state
+            selected, ok = QInputDialog.getItem(self, "選擇預設範本", "請選擇匯入後要使用的預設範本：",
+                                               ["請選擇預設範本", *labels], 0, False)
+            if not ok or not self._import_is_current(reader, observation, target):
                 return
-            if (not isValid(self) or host.import_reader is not reader or self.close_in_progress or host._closing
-                    or not host.importing or self._import_cancelled or reader.session.state.library != result.observation
-                    or not isinstance(host.session.state.library, MissingNamingLibrary)):
+            if selected not in labels:
+                self._set_import_error("select_default_required")
+                return
+            message = "確定匯入命名設定，並使用所選的預設範本？"
+            if isinstance(observation, NamingImportObservation) and observation.ignores_extraction:
+                message += "\n來源檔含有標題擷取選項；這些選項不會套用，將保留目前的標題擷取設定。"
+            if QMessageBox.question(self, "確認匯入", message,
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                return
+            if not self._import_is_current(reader, observation, target):
                 return
             candidate = replace(library, revision=0, default_template_id=definitions[labels.index(selected)].id)
             host.importing = False
-            host.initialize(candidate)
+            self._import_request = host.initialize(candidate)
         except Exception as error:
-            if isValid(self):
-                self._error(error)
-                self._import_error = self.status_label.text()
+            if self._import_view_available():
+                self._set_import_error(getattr(error, "code", None), str(error))
         finally:
-            if host.import_reader is reader:
+            if isValid(host) and host.import_reader is reader:
                 host.importing = False
-            if isValid(self):
-                self.refresh()
-            if isValid(host) and not host._closing:
-                host.changed.emit()
+                if self._import_view_available():
+                    self.refresh()
+                if not host._closing:
+                    host.changed.emit()
+
+    def _import_is_current(self, reader, observation, target):
+        return (self._import_view_available() and self.host.import_reader is reader
+                and self.host.importing and not self._import_cancelled
+                and isValid(reader) and reader.session.state.library is observation
+                and self.host.session.state is target and isinstance(target.library, MissingNamingLibrary)
+                and self.host.terminal_owner_available
+                and self.host.controller.busy_task is BusyTask.NONE)
 
     def done(self, result):
         if self.host.importing:
