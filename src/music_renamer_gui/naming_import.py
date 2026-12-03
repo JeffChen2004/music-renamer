@@ -14,6 +14,7 @@ from music_renamer_core.naming_library_store import (
 @dataclass(frozen=True, slots=True)
 class NamingImportObservation(LoadedNamingLibrary):
     ignores_extraction: bool
+    legacy_version: int | None
 
 
 def _classify(text):
@@ -21,12 +22,13 @@ def _classify(text):
     # never sufficient to accept a document.
     matches, failures = [], []
     try:
-        matches.append((parse_naming_library(text), False))
+        matches.append((parse_naming_library(text), False, None))
     except NamingLibraryError as error:
         failures.append(error)
     try:
         legacy = convert_legacy_naming_settings(text, LegacyNamingSource.MUSIC_RENAMER)
-        matches.append((legacy.library, "extraction_rules" in json.loads(legacy.retained_application_json)))
+        retained = json.loads(legacy.retained_application_json)
+        matches.append((legacy.library, "extraction_rules" in retained, retained["schema_version"]))
     except NamingLibraryError as error:
         failures.append(error)
 
@@ -76,10 +78,10 @@ class NamingImportReader:
             raise store._io_error(error, "load") from error
 
         try:
-            library, ignores_extraction = _classify(raw.decode("utf-8"))
+            library, ignores_extraction, legacy_version = _classify(raw.decode("utf-8"))
         except UnicodeError as error:
             raise NamingLibraryStoreError("invalid_document", "load", path, cause=error) from error
         except NamingLibraryError as error:
             raise NamingLibraryStoreError(error.code, "load", path, cause=error) from error
         token = LibraryToken(canonical, library.revision, hashlib.sha256(raw).hexdigest())
-        return NamingImportObservation(library, token, ignores_extraction)
+        return NamingImportObservation(library, token, ignores_extraction, legacy_version)

@@ -65,15 +65,14 @@ pending、未交付結果、核對、匯入、關閉確認與媒體忙碌時停�
 ## 明確匯入與回退
 
 只有新 Catalog 已確認 Missing 且沒有草稿時提供匯入；不覆蓋 existing／invalid Catalog。
-一次只讀一種來源，不合併：
+首次初始化提供「使用預設設定」與「從檔案匯入設定…」。統一匯入會唯讀取得一份快照，
+以現有完整驗證辨識 Library v1（含命名設定匯出檔）或 Music Renamer 舊設定 v1／v2／v3。
+無法唯一辨識的格式不予匯入，一次只採用一個來源，不合併。
 
-1. 舊本機 `settings.json`：重用 `convert_legacy_naming_settings(MUSIC_RENAMER)`，
-   驗證 v1/v2/v3，取得 Alias／Cleanup；不匯入 extraction 開關。
-2. 舊 Shared Library：使用正式 `NamingLibraryStore.load()` 驗證 Template／Rules／schema。
-   不把 Binding 當 Library，不推定 Binding 中可能缺失的 selected ID。
-
-讀取在背景執行；完成後使用者明確選擇新 Catalog 的預設範本並確認，才建立 revision 0 candidate，
-交正式 Store 初始化。取消 picker、取消確認、無效來源或讀取期間取消都不初始化。
+背景讀取完成後，預覽同一份已驗證快照的來源格式、範本名稱與格式、規則數量及來源預設範本。
+使用者必須明確選擇目的預設範本，再按「確認匯入」，才由 Store 以 revision 0 初始化。
+對話框預設為「取消」。取消選檔或預覽、來源無效或取消背景讀取都不初始化。
+舊版 v3 的標題擷取開關會驗證並在預覽明確標示不套用。
 來源讀到的 snapshot 不宣稱仍是外部檔案的最新版本；匯入不建立長期共享關係。
 來源檔案從未被寫入。舊設定、Library、Binding 留在原處；回退程式版本可重新讀取舊來源，
 但不會自動反向同步 Catalog 的新修改。沒有跨檔案交易／自動 rollback／crash recovery 保證。

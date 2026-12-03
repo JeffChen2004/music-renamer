@@ -12,7 +12,7 @@ from shiboken6 import isValid
 
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker, QThreadPool, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton
+from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QToolButton
 
 from music_renamer_core.naming_library import NamingLibrary, NamingLibraryError
 from music_renamer_core.naming_library_store import (
@@ -21,7 +21,8 @@ from music_renamer_core.naming_library_store import (
 )
 from .controller import BusyTask, NamingReadiness
 from .naming_export import NamingExportWorker
-from .naming_import import NamingImportReader, NamingImportObservation
+from .naming_import import NamingImportObservation, NamingImportReader
+from .naming_import_preview import NamingImportPreviewDialog
 from .naming_session import NamingSessionError, Operation, Outcome
 from .naming_store_runner import ThreadPoolStoreRunner
 from .settings import ApplicationSettingsError, default_settings_path
@@ -154,6 +155,7 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self._import_cancelled = False
         self._import_error = None
         self._import_request = None
+        self._import_preview_active = False
         self._exporting = False
         self._export_request = None
         self._export_result = None
@@ -908,13 +910,15 @@ class CatalogManagerDialog(TemplateManagerDialog):
                 self.refresh()
 
     def _set_import_error(self, code, details=""):
+        location_hint = "此位置不支援匯入。請將設定檔放到固定本機的 NTFS 磁碟後，再重新選取。"
         messages = {
+            "unsupported_path": location_hint,
+            "unsupported_filesystem": location_hint,
             "invalid_document": "設定檔案損壞或內容無效，無法匯入。",
             "unsupported_import_format": "不支援此設定格式或版本，無法匯入。",
             "ambiguous_import_format": "設定檔混合了不同格式，無法安全匯入。",
             "import_missing": "找不到所選的設定檔。",
             "invalid_import_path": "請選擇其他命名設定檔案。",
-            "select_default_required": "請先選擇匯入後要使用的預設範本。",
         }
         self._import_error = (messages.get(code, "無法讀取或匯入設定檔，請檢查來源後再試。"),
                               "\n".join(filter(None, (code, details))))
@@ -951,6 +955,8 @@ class CatalogManagerDialog(TemplateManagerDialog):
         self.refresh()
 
     def _finish_import(self, reader, notice):
+        if self._import_preview_active:
+            return
         host = self.host
         try:
             if (not self._import_view_available() or host.import_reader is not reader
@@ -965,30 +971,22 @@ class CatalogManagerDialog(TemplateManagerDialog):
                                        "\n".join(detail.message for detail in result.failure.details))
                 return
             observation = result.observation
-            if not isinstance(observation, LoadedNamingLibrary):
+            if not isinstance(observation, NamingImportObservation):
                 self._set_import_error("import_missing")
                 return
-            library = observation.library
-            definitions = library.available_templates
-            labels = [f"{entry.display_name} ({entry.id})" for entry in definitions]
             target = host.session.state
-            selected, ok = QInputDialog.getItem(self, "選擇預設範本", "請選擇匯入後要使用的預設範本：",
-                                               ["請選擇預設範本", *labels], 0, False)
-            if not ok or not self._import_is_current(reader, observation, target):
+            preview = NamingImportPreviewDialog(observation, self)
+            self._import_preview_active = True
+            try:
+                confirmed = preview.exec() == NamingImportPreviewDialog.DialogCode.Accepted
+                selected_id = preview.selected_template_id if confirmed and isValid(preview) else None
+            finally:
+                self._import_preview_active = False
+                if isValid(preview):
+                    preview.deleteLater()
+            if selected_id is None or not self._import_is_current(reader, observation, target):
                 return
-            if selected not in labels:
-                self._set_import_error("select_default_required")
-                return
-            message = "確定匯入命名設定，並使用所選的預設範本？"
-            if isinstance(observation, NamingImportObservation) and observation.ignores_extraction:
-                message += "\n來源檔含有標題擷取選項；這些選項不會套用，將保留目前的標題擷取設定。"
-            if QMessageBox.question(self, "確認匯入", message,
-                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-                return
-            if not self._import_is_current(reader, observation, target):
-                return
-            candidate = replace(library, revision=0, default_template_id=definitions[labels.index(selected)].id)
+            candidate = replace(observation.library, revision=0, default_template_id=selected_id)
             host.importing = False
             self._import_request = host.initialize(candidate)
         except Exception as error:

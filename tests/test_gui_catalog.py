@@ -3,13 +3,14 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication, QInputDialog, QFileDialog, QLineEdit, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QMessageBox
 
 from music_renamer_core import ArtistAliasRule, TitleCleanupRule, TitleCleanupRuleKind, RenamePlan
 from music_renamer_core.naming_library import NamingLibrary, TemplateDefinition
 from music_renamer_core.naming_library_store import NamingLibraryStore, MissingNamingLibrary, LoadedNamingLibrary, LibraryToken, NamingLibraryStoreError
 from music_renamer_gui.catalog import CatalogHost, CatalogManagerDialog, default_catalog_path
 from music_renamer_gui.naming_import import NamingImportReader
+from music_renamer_gui.naming_import_preview import NamingImportPreviewDialog
 from music_renamer_gui.main_window import MainWindow
 from music_renamer_gui.controller import ApplicationController, NamingReadiness, BusyTask
 from music_renamer_gui.naming_session import Operation, Outcome, StoreResult, StoreFailure, NamingSessionError
@@ -312,17 +313,23 @@ def test_explicit_import_is_one_source_and_never_changes_extraction(qtbot, tmp_p
     if legacy:
         ApplicationSettingsStore(source).save(ApplicationSettings(
             artist_aliases=(ArtistAliasRule('A', 'B'),), extraction_rules=ExtractionRuleConfig(False, True)))
-        observation = NamingImportReader(source).load()
     else:
-        observation = NamingLibraryStore(source).initialize(NamingLibrary(
+        NamingLibraryStore(source).initialize(NamingLibrary(
             templates=(TemplateDefinition('custom.shared', 'Shared', '{title}'),),
             artist_aliases=(ArtistAliasRule('A', 'B'),)))
+    observation = NamingImportReader(source).load()
     original = source.read_bytes()
     before = controller.extraction_rules
-    def select(*args):
-        return (args[3][-1], accept)
-    monkeypatch.setattr(QInputDialog, 'getItem', select)
-    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
+
+    def review(preview):
+        if accept:
+            preview.template_selector.setCurrentIndex(preview.template_selector.count() - 1)
+            preview.confirm_button.click()
+        else:
+            preview.cancel_button.click()
+        return preview.result()
+
+    monkeypatch.setattr(NamingImportPreviewDialog, 'exec', review)
     import_runner = Runner()
     dialog.begin_import(source, runner=import_runner)
     import_runner.deliver(observation)
@@ -420,7 +427,7 @@ def test_import_cancel_during_read_never_initializes(qtbot, tmp_path, monkeypatc
     assert imported.calls[-1][1].is_set()
     assert window.manager_dialog is dialog
     # Even a late successful read may not revive a cancelled import intent.
-    monkeypatch.setattr(QInputDialog, 'getItem', lambda *args: pytest.fail('cancelled import prompted'))
+    monkeypatch.setattr(NamingImportPreviewDialog, 'exec', lambda *args: pytest.fail('cancelled import prompted'))
     imported.deliver(loaded(path))
     qtbot.waitUntil(lambda: not window.naming_host.importing)
     assert len(runner.calls) == 1 and not controller.naming_ready
@@ -713,7 +720,7 @@ def test_p2_import_unknown_close_waits_for_terminal(qtbot, tmp_path, monkeypatch
     assert imported.calls[-1][1].is_set()
     dialog.reject()
     assert window.manager_dialog is dialog and host.importing
-    monkeypatch.setattr(QInputDialog, 'getItem', lambda *args: pytest.fail('cancelled dispatch may not initialize'))
+    monkeypatch.setattr(NamingImportPreviewDialog, 'exec', lambda *args: pytest.fail('cancelled dispatch may not initialize'))
     if late_success:
         imported.deliver(loaded(tmp_path/'source.json'))
     else:
@@ -734,7 +741,7 @@ def test_p2_import_late_result_after_destroyed_dialog(qtbot, tmp_path, monkeypat
     window, controller, runner = setup(qtbot, tmp_path)
     dialog, imported = import_through_picker(window, monkeypatch, tmp_path, 'unknown')
     host, reader = window.naming_host, window.naming_host.import_reader
-    monkeypatch.setattr(QInputDialog, 'getItem', lambda *args: pytest.fail('destroyed dialog prompted'))
+    monkeypatch.setattr(NamingImportPreviewDialog, 'exec', lambda *args: pytest.fail('destroyed dialog prompted'))
     if destroy_when == 'after_terminal':
         imported.deliver(loaded(tmp_path/'source.json'))
     dialog.deleteLater()
@@ -1531,9 +1538,15 @@ def test_export_saved_catalog_round_trip_through_existing_import(qtbot, tmp_path
     target_window, _, target_runner = setup(qtbot, target_dir)
     target_window._manager_requested()
     target_dialog = target_window.manager_dialog
-    monkeypatch.setattr(QInputDialog, "getItem",
-                        lambda *args: (next(item for item in args[3] if item.endswith(f"({custom})")), True))
-    monkeypatch.setattr(QMessageBox, 'question', lambda *args: QMessageBox.StandardButton.Yes)
+    def confirm(preview):
+        assert backup.name in preview.summary.text()
+        assert "Library v1" in preview.summary.text()
+        assert preview.selected_template_id is None
+        preview.template_selector.setCurrentIndex(preview.template_selector.findData(custom))
+        preview.confirm_button.click()
+        return preview.result()
+
+    monkeypatch.setattr(NamingImportPreviewDialog, "exec", confirm)
     original_backup = backup.read_bytes()
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(backup), ""))
     target_dialog.setup_buttons[1].click()
@@ -1942,22 +1955,27 @@ def test_slice2_unified_picker_imports_legacy_versions(qtbot, tmp_path, monkeypa
     extraction = controller.extraction_rules
     confirmed = []
 
-    def choose(*args):
-        assert args[4] == 0 and args[3][0] == "請選擇預設範本"
-        return args[3][1], True
-
-    def confirm(*args):
+    def review(preview):
         assert not target.exists() and len(runner.calls) == 1
-        confirmed.append(args[2])
-        return QMessageBox.StandardButton.Yes
+        assert preview.selected_template_id is None
+        assert source.name in preview.summary.text()
+        assert f"Legacy v{version}" in preview.summary.text()
+        assert "來源不含預設範本" in preview.summary.text()
+        assert "藝人別名：1" in preview.summary.text()
+        assert f"標題清理：{0 if version == 1 else 2}" in preview.summary.text()
+        assert not preview.template_preview.toPlainText()
+        assert ("來源檔含有標題擷取選項" in preview.exclusions.text()) == (version == 3)
+        confirmed.append(preview.summary.text())
+        preview.template_selector.setCurrentIndex(1)
+        preview.confirm_button.click()
+        return preview.result()
 
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
-    monkeypatch.setattr(QInputDialog, "getItem", choose)
-    monkeypatch.setattr(QMessageBox, "question", confirm)
+    monkeypatch.setattr(NamingImportPreviewDialog, "exec", review)
     dialog.setup_buttons[1].click()
     qtbot.waitUntil(lambda: len(runner.calls) == 2)
     assert not target.exists() and not controller.naming_ready
-    assert len(confirmed) == 1 and ("不會套用" in confirmed[0]) == (version == 3)
+    assert len(confirmed) == 1
     assert runner.calls[-1][0].operation is Operation.INITIALIZE
     runner.execute()
     stored = NamingLibraryStore(target).load().library
@@ -1999,8 +2017,7 @@ def test_slice2_invalid_import_never_prompts_or_writes(qtbot, tmp_path, monkeypa
     source.write_text(text.get(case,json.dumps(data)), encoding="utf-8")
     original = source.read_bytes()
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
-    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: pytest.fail("Invalid input reached selection"))
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: pytest.fail("Invalid input reached confirmation"))
+    monkeypatch.setattr(NamingImportPreviewDialog, "exec", lambda *args: pytest.fail("Invalid input reached preview"))
     dialog.setup_buttons[1].click()
     qtbot.waitUntil(lambda: not window.naming_host.importing)
     assert expected in dialog.status_label.toolTip()
@@ -2016,7 +2033,7 @@ def test_slice2_detector_rejects_two_parser_matches(monkeypatch):
 
     monkeypatch.setattr(naming_import, "parse_naming_library", lambda text: NamingLibrary())
     monkeypatch.setattr(naming_import, "convert_legacy_naming_settings",
-                        lambda *args: SimpleNamespace(library=NamingLibrary(), retained_application_json="{}"))
+                        lambda *args: SimpleNamespace(library=NamingLibrary(), retained_application_json='{"schema_version":1}'))
     with pytest.raises(NamingLibraryError) as rejected:
         naming_import._classify("{}")
     assert rejected.value.code == "ambiguous_import_format"
@@ -2030,6 +2047,9 @@ def test_slice2_confirmation_fails_closed(qtbot, tmp_path, monkeypatch, action):
     window, controller, runner = setup(qtbot, tmp_path)
     window._manager_requested()
     dialog = window.manager_dialog
+    # A rejected INITIALIZE can leave a draft. Keep the unrelated discard
+    # prompt from blocking pytest-qt teardown, even when an assertion fails.
+    monkeypatch.setattr(dialog, "_question", lambda *args: True)
     target = tmp_path / "catalog.json"
     src = tmp_path / "source.json"
     source_store = NamingLibraryStore(src)
@@ -2038,15 +2058,17 @@ def test_slice2_confirmation_fails_closed(qtbot, tmp_path, monkeypatch, action):
     original = src.read_bytes()
     confirmed = []
 
-    def confirm(*args):
-        if args[1] != "確認匯入":
-            return QMessageBox.StandardButton.Yes
+    def review(preview):
         assert not target.exists()
-        confirmed.append(args[2])
+        confirmed.append(preview)
         if action == "placeholder":
-            pytest.fail("Placeholder must not confirm")
+            assert not preview.confirm_button.isEnabled()
+            preview.accept()
+            return preview.result()
+        preview.template_selector.setCurrentIndex(1)
         if action == "cancel_final":
-            return QMessageBox.StandardButton.No
+            preview.cancel_button.click()
+            return preview.result()
         if action == "valid_target_created":
             NamingLibraryStore(target).initialize(NamingLibrary())
         elif action == "invalid_target_created":
@@ -2055,14 +2077,15 @@ def test_slice2_confirmation_fails_closed(qtbot, tmp_path, monkeypatch, action):
             window.naming_host.reload()
             runner.execute()
         elif action == "dialog_destroyed":
+            preview.confirm_button.click()
             dialog.deleteLater()
-            QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
-        return QMessageBox.StandardButton.Yes
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            return NamingImportPreviewDialog.DialogCode.Accepted
+        preview.confirm_button.click()
+        return preview.result()
 
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(src), ""))
-    monkeypatch.setattr(QInputDialog, "getItem",
-                        lambda *args: (args[3][0 if action == "placeholder" else 1], True))
-    monkeypatch.setattr(QMessageBox, "question", confirm)
+    monkeypatch.setattr(NamingImportPreviewDialog, "exec", review)
     dialog.setup_buttons[1].click()
     qtbot.waitUntil(lambda: not window.naming_host.importing)
     assert not controller.naming_ready and src.read_bytes() == original
@@ -2075,8 +2098,7 @@ def test_slice2_confirmation_fails_closed(qtbot, tmp_path, monkeypatch, action):
     else:
         assert not any(call[0].operation is Operation.INITIALIZE for call in runner.calls)
         assert not target.exists()
-        if action == "placeholder":
-            assert not confirmed and "請先選擇" in dialog.status_label.text()
+    assert len(confirmed) == 1
 
 
 
@@ -2100,3 +2122,156 @@ def test_slice2_known_existing_catalog_never_admits_import(qtbot, tmp_path, monk
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: pytest.fail("Import picker opened"))
     dialog._import()
     assert len(runner.calls) == 1 and target.read_bytes() == original
+
+
+def test_import_preview_uses_original_snapshot_and_runs_once(qtbot, tmp_path, monkeypatch):
+    window, controller, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    manager = window.manager_dialog
+    source = tmp_path / "snapshot.json"
+    original = NamingLibrary(
+        revision=7,
+        templates=(TemplateDefinition("custom.source", "Source <b>literal</b>", "{artist} - {title}"),
+                   TemplateDefinition("custom.destination", "Destination", "{title}")),
+        default_template_id="custom.source",
+        artist_aliases=(ArtistAliasRule("Before", "Snapshot"),),
+        title_cleanup_rules=(TitleCleanupRule(TitleCleanupRuleKind.REMOVE_PREFIX, "[A]"),
+                             TitleCleanupRule(TitleCleanupRuleKind.REMOVE_SUFFIX, "[B]")),
+    )
+    from music_renamer_core.naming_library import serialize_naming_library
+    source.write_text(serialize_naming_library(original), encoding="utf-8")
+    target = tmp_path / "catalog.json"
+    read_calls = []
+    original_load = NamingImportReader.load
+
+    def load(reader):
+        read_calls.append(reader)
+        return original_load(reader)
+
+    def review(preview):
+        assert len(read_calls) == 1 and not target.exists()
+        assert preview.selected_template_id is None
+        assert "snapshot.json" in preview.summary.text()
+        assert "Library v1" in preview.summary.text()
+        assert "自訂範本：2" in preview.summary.text()
+        assert "藝人別名：1" in preview.summary.text()
+        assert "標題清理：2" in preview.summary.text()
+        assert "來源預設範本：Source <b>literal</b> (custom.source)" in preview.template_preview.toPlainText()
+        assert "Source <b>literal</b>\n{artist} - {title}" in preview.template_preview.toPlainText()
+        source.write_text("changed after preview", encoding="utf-8")
+        reader = window.naming_host.import_reader
+        manager._finish_import(reader, reader.terminal_notices[-1])
+        assert window.naming_host.importing and len(runner.calls) == 1
+        preview.template_selector.setCurrentIndex(preview.template_selector.findData("custom.destination"))
+        preview.confirm_button.click()
+        return preview.result()
+
+    monkeypatch.setattr(NamingImportReader, "load", load)
+    monkeypatch.setattr(NamingImportPreviewDialog, "exec", review)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(source), ""))
+    manager.setup_buttons[1].click()
+    qtbot.waitUntil(lambda: not window.naming_host.importing)
+    assert len(read_calls) == 1 and len(runner.calls) == 2
+    assert runner.calls[-1][0].operation is Operation.INITIALIZE
+    runner.execute()
+    assert controller.naming_ready
+    assert NamingLibraryStore(target).load().library == replace(
+        original, revision=0, default_template_id="custom.destination"
+    )
+
+
+def test_import_preview_large_library_scrolls_and_return_is_cancel(qtbot, tmp_path):
+    from PySide6.QtCore import Qt
+    from music_renamer_core.naming_library import serialize_naming_library
+
+    templates = tuple(
+        TemplateDefinition(f"custom.preview-{index}", f"Preview template {index} " + "long " * 22, "{title}")
+        for index in range(256)
+    )
+    source = tmp_path / "large.json"
+    source.write_text(serialize_naming_library(NamingLibrary(templates=templates)), encoding="utf-8")
+    preview = NamingImportPreviewDialog(NamingImportReader(source).load())
+    qtbot.addWidget(preview)
+    preview.show()
+    qtbot.waitUntil(lambda: preview.template_preview.verticalScrollBar().maximum() > 0)
+    assert preview.template_preview.isReadOnly()
+    assert templates[-1].display_name in preview.template_preview.toPlainText()
+    preview.template_preview.verticalScrollBar().setValue(preview.template_preview.verticalScrollBar().maximum())
+    assert preview.template_preview.verticalScrollBar().value() > 0
+    assert preview.width() < 900 and preview.height() < 600
+    assert preview.cancel_button.isDefault() and not preview.confirm_button.isEnabled()
+    preview.template_selector.setCurrentIndex(preview.template_selector.findData(templates[-1].id))
+    assert preview.selected_template_id == templates[-1].id
+    assert preview.confirm_button.isEnabled() and preview.cancel_button.isDefault()
+    qtbot.keyClick(preview, Qt.Key.Key_Return)
+    assert not preview.isVisible()
+    assert preview.result() == NamingImportPreviewDialog.DialogCode.Rejected
+
+
+@pytest.mark.parametrize("code", ["unsupported_path", "unsupported_filesystem"])
+def test_import_unsupported_locations_show_ntfs_hint(qtbot, tmp_path, monkeypatch, code):
+    window, _, runner = setup(qtbot, tmp_path)
+    window._manager_requested()
+    manager = window.manager_dialog
+    imported = Runner()
+    monkeypatch.setattr(NamingImportPreviewDialog, "exec", lambda *args: pytest.fail("Path reached preview"))
+    manager.begin_import(tmp_path / "source.json", runner=imported)
+    imported.deliver(code=code)
+    qtbot.waitUntil(lambda: not window.naming_host.importing)
+    assert "固定本機的 NTFS 磁碟" in manager.status_label.text()
+    assert code in manager.status_label.toolTip()
+    assert len(runner.calls) == 1 and not (tmp_path / "catalog.json").exists()
+
+
+@pytest.mark.parametrize("extra_count", [0, 255])
+@pytest.mark.parametrize("long_default", [False, True])
+def test_import_preview_source_default_remains_readable(qtbot, tmp_path, extra_count, long_default):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from music_renamer_core.naming_library import serialize_naming_library
+
+    name = "Long title segment " * 100 + "END OF SOURCE NAME" if long_default else "Source <b>literal</b>"
+    pattern = "{title}" + "longliteral" * 150 if long_default else "{title}"
+    default = TemplateDefinition("custom.source-end", name, pattern)
+    templates = (default,) + tuple(
+        TemplateDefinition(f"custom.extra-{number}", f"Template {number}", "{title}")
+        for number in range(extra_count)
+    )
+    source = tmp_path / "source.json"
+    source.write_text(serialize_naming_library(
+        NamingLibrary(templates=templates, default_template_id=default.id)
+    ), encoding="utf-8")
+
+    preview = NamingImportPreviewDialog(NamingImportReader(source).load())
+    qtbot.addWidget(preview)
+    preview.resize(400, 280)
+    preview.show()
+    assert (preview.width(), preview.height()) == (400, 280)
+    editor = preview.template_preview
+    assert editor.isReadOnly()
+    assert editor.toPlainText().startswith(f"來源預設範本：{name} ({default.id})\n")
+    assert pattern in editor.toPlainText()
+    editor.moveCursor(QTextCursor.MoveOperation.Start)
+    assert editor.find(f"({default.id})")
+    if long_default:
+        assert len(name) == 1918
+        assert editor.verticalScrollBar().value() > 0
+    assert editor.viewport().rect().contains(editor.cursorRect().center())
+
+    assert preview.selected_template_id is None
+    assert not preview.confirm_button.isEnabled()
+    preview.template_selector.setCurrentIndex(preview.template_selector.findData(default.id))
+    assert preview.selected_template_id == default.id
+    assert preview.confirm_button.isEnabled()
+    assert preview.cancel_button.isDefault()
+    for button in (preview.confirm_button, preview.cancel_button):
+        assert button.isVisible()
+        assert preview.rect().contains(button.mapTo(preview, button.rect().bottomRight()))
+        assert button.mapTo(preview, button.rect().topLeft()).y() > editor.geometry().bottom()
+    preview.template_selector.setFocus()
+    qtbot.keyClick(preview.template_selector, Qt.Key.Key_Return)
+    assert preview.result() != preview.DialogCode.Accepted
+    if preview.isVisible():
+        qtbot.keyClick(preview, Qt.Key.Key_Escape)
+    assert not preview.isVisible()
+    assert preview.result() == preview.DialogCode.Rejected
