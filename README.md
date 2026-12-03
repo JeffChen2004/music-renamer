@@ -6,13 +6,14 @@ Music Renamer is a Windows desktop application that turns inconsistent Opus and 
 
 - **Workflow:** Scan one folder, review the old and proposed names and any blockers, then explicitly confirm Rename. The main window can undo its most recent successful batch within the same session and folder.
 - **Naming settings:** Save reusable templates, exact-match artist aliases, and ordered title cleanup rules. Settings Undo/Redo changes edits in the naming manager. Media Undo in the main window reverses an eligible batch of file renames.
+- **Backup and restore:** Export saved naming templates, artist aliases, and title cleanup rules as JSON. During initial setup, one import option accepts these backups (Library v1) and legacy Music Renamer settings v1–v3. Review the preview and choose a destination default template before confirming. Use a fixed local NTFS disk for import and export. Draft edits and other application settings are outside the backup scope. See the [backup and import instructions](docs/naming-catalog.md#命名設定備份與還原).
 - **Technology:** Python separates planning and filesystem operations from the PySide6/Qt desktop interface. Mutagen reads embedded metadata without changing audio or tags.
 
 [Run from source](#安裝測試與執行) · [Technical details](#架構與責任邊界) · [License](#license)
 
 ## Screenshots
 
-Captured from the current Windows Qt GUI using an isolated catalog and synthetic audio. The interface is shown in Traditional Chinese.
+Captured from the Windows Qt GUI using an isolated catalog and synthetic audio. The screenshots show the Traditional Chinese interface before backup and import preview were added.
 
 **Scan and preview.** Review original and proposed names side by side. In this demo an artist alias and a title cleanup rule are applied to the proposed filenames.
 

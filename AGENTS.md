@@ -14,6 +14,13 @@ source code, or tests.
 If the snapshot is stale or conflicts with the repository, report the
 discrepancy instead of silently assuming it is correct.
 
+## Development verification
+
+- When GUI acceptance is in scope, independently prepare the authorized isolated environment, operate the actual GUI, verify the outcome, and save evidence. Ask the user to perform only the minimum necessary step when tools are insufficient, authorization is needed, or safe operation cannot continue. Report native GUI acceptance, automated regression, and unverified cases distinctly.
+- Match verification to the scope and risk of the change. Reuse review and regression evidence where the reviewed content and relevant conditions are unchanged. For small fixes, prefer focused regression and targeted re-review.
+- Bound investigations of intermittent or hard-to-reproduce issues with a defined scope and stopping conditions. Use retries to test specific hypotheses, and keep the issue unresolved when the available evidence only shows non-reproduction. Address material data-safety and correctness issues before proceeding.
+- Autonomous acceptance stays within existing authorization for Git, system settings, dependency installation, real data, and publication.
+
 ## Architecture
 
 - Music Renamer has a reusable Core and a GUI orchestration layer.
